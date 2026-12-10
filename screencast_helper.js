@@ -65,14 +65,10 @@ function wrapPlaywright(chromiumLauncher) {
                 }
             }
 
-            // Determine headless mode:
-            // Running headed (headless: false) inside Xvfb on Linux or headed off-screen on Windows
-            const isHeadless = process.env.HEADLESS === 'true' || (process.platform === 'linux' && !hasLinuxDisplay);
-            if (isHeadless) {
-                options.headless = true;
-            } else {
-                options.headless = false;
-            }
+            // Always run headless silently so no extra Chrome window/taskbar icon opens for the user;
+            // live browser visuals stream exclusively into the website's Live Browser Feed via CDP.
+            const forceHeaded = process.env.HEADLESS === 'false' && (process.platform !== 'linux' || hasLinuxDisplay);
+            options.headless = !forceHeaded;
             
             if (!options.args) {
                 options.args = [];
@@ -90,6 +86,9 @@ function wrapPlaywright(chromiumLauncher) {
                 '--disable-renderer-backgrounding',
                 '--lang=en-US,en'
             ];
+            if (options.headless) {
+                essentialArgs.push('--headless=new');
+            }
             
             for (const arg of essentialArgs) {
                 if (!options.args.includes(arg)) {
@@ -183,10 +182,14 @@ function wrapPlaywright(chromiumLauncher) {
                 const sanitizedOptions = { ...contextOptions };
                 if (!sanitizedOptions.timezoneId) sanitizedOptions.timezoneId = 'Asia/Kolkata';
                 if (!sanitizedOptions.locale) sanitizedOptions.locale = 'en-US';
-                // Note: Do NOT override userAgent with a stale Chrome version in headed mode,
-                // as Chrome/131 vs actual Sec-CH-UA version triggers Akamai Bot Manager.
+                // Ensure desktop viewport in headless mode even when scripts pass { viewport: null }
+                if (options.headless && !sanitizedOptions.viewport) {
+                    sanitizedOptions.viewport = { width: 1366, height: 768 };
+                }
+                // Match User-Agent Chrome major version dynamically to avoid HeadlessChrome or Sec-CH-UA mismatch
                 if (options.headless && !sanitizedOptions.userAgent) {
-                    sanitizedOptions.userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
+                    const majorVer = (browser.version() || '143.0.0.0').split('.')[0];
+                    sanitizedOptions.userAgent = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${majorVer}.0.0.0 Safari/537.36`;
                 }
 
                 const context = await originalNewContext.call(browser, sanitizedOptions);
@@ -423,14 +426,7 @@ async function setupScreencast(page) {
         try {
             cdpClient = await page.context().newCDPSession(page);
 
-            await cdpClient.send('Page.startScreencast', {
-                format: 'jpeg',
-                quality: 45,
-                maxWidth: 960,
-                maxHeight: 600,
-                everyNthFrame: 3 // Stream ~5-6 FPS without saturating Chrome DevTools or blocking page.evaluate
-            });
-
+            // Register listener BEFORE starting screencast so initial frame is never missed
             cdpClient.on('Page.screencastFrame', (frame) => {
                 // Immediately ACK frame to Chrome so Chrome never stalls
                 if (cdpClient) {
@@ -448,15 +444,22 @@ async function setupScreencast(page) {
 
             cdpClient.on('close', () => { cdpClient = null; });
             cdpClient.on('error', () => { cdpClient = null; });
+
+            await cdpClient.send('Page.startScreencast', {
+                format: 'jpeg',
+                quality: 45,
+                maxWidth: 960,
+                maxHeight: 600,
+                everyNthFrame: 1 // Capture even single repaints immediately (throttled at 180ms on emit)
+            });
         } catch (e) {
             cdpClient = null;
         }
     };
 
     // Lightweight keepalive & fallback:
-    // 1. When CDP is active, NEVER run concurrent page.screenshot() (which can deadlock Playwright evaluations).
-    //    Instead re-emit lastFrameImage every 2.5s on static pages so UI stays Active.
-    // 2. Only use page.screenshot() if CDP failed to attach (!cdpClient).
+    // 1. When CDP is active and has emitted at least once, re-emit lastFrameImage every 2.5s without calling page.screenshot().
+    // 2. If CDP failed OR no frame arrived yet after 1200ms, take one quick screenshot so UI never hangs on "Initializing Live Stream...".
     fallbackInterval = setInterval(async () => {
         if (page.isClosed() || isShuttingDown) {
             clearInterval(fallbackInterval);
@@ -466,25 +469,25 @@ async function setupScreencast(page) {
 
         const timeSinceLastFrame = Date.now() - lastFrameTime;
 
-        if (cdpClient) {
-            if (timeSinceLastFrame >= 2500 && lastFrameImage) {
+        if (cdpClient && lastFrameImage) {
+            if (timeSinceLastFrame >= 2500) {
                 emitFrame(lastFrameImage, page.url());
             }
             return;
         }
 
-        if (timeSinceLastFrame > 2000) {
+        if (!cdpClient && timeSinceLastFrame > 2000) {
             await startCDP().catch(() => {});
         }
 
-        if (!cdpClient && timeSinceLastFrame >= 1500 && !isCapturing) {
+        if ((!cdpClient || !lastFrameImage) && timeSinceLastFrame >= 1200 && !isCapturing) {
             isCapturing = true;
             try {
                 const screenshotBuffer = await page.screenshot({
                     type: 'jpeg',
                     quality: 40,
                     animations: 'disabled',
-                    timeout: 3000
+                    timeout: 2500
                 });
                 emitFrame(screenshotBuffer.toString('base64'), page.url());
             } catch (err) {
