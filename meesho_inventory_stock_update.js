@@ -4,7 +4,7 @@ const path = require('path');
 const { logBotError, logBotSuccess } = require('./logger');
 const { nukePopups, clearDashboard } = require('./nuke_helper');
 const { connectDB } = require('./db');
-const { ensureMeeshoLogin, getContextOptionsWithSession, DASHBOARD_URL } = require('./meesho_auth_helper');
+const { ensureMeeshoLogin, getContextOptionsWithSession, DASHBOARD_URL, smartBatchPacing } = require('./meesho_auth_helper');
 
 const { AsyncLocalStorage } = require('async_hooks');
 const asyncLocalStorage = new AsyncLocalStorage();
@@ -356,9 +356,11 @@ async function runBot() {
 
     const allResults = {};
 
-    for (const account of accounts) {
+    for (let i = 0; i < accounts.length; i++) {
+        const account = accounts[i];
         const results = await asyncLocalStorage.run(account.username, () => updateInventoryForAccount(browser, account, updates));
         allResults[account.username] = results;
+        await smartBatchPacing(i, accounts.length, false);
     }
 
     console.log("\n==========================================");

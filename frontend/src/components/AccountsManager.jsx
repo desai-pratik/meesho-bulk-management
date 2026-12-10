@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Plus, Trash2, Save, Search, CheckCircle2, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
+import { Plus, Trash2, Save, Search, CheckCircle2, ArrowUpDown, ArrowUp, ArrowDown, Eye, EyeOff } from 'lucide-react';
 import { BACKEND_URL } from '../config';
 
 const LOCAL_STORAGE_KEY = 'selected_accounts';
@@ -10,6 +10,25 @@ function AccountsManager({ scripts, onTrigger }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [syncStatus, setSyncStatus] = useState('');
   const [sortConfig, setSortConfig] = useState({ key: null, direction: 'asc' });
+  const [showPasswords, setShowPasswords] = useState({});
+  const [allPasswordsVisible, setAllPasswordsVisible] = useState(false);
+
+  const toggleShowPassword = (idx) => {
+    setShowPasswords(prev => ({
+      ...prev,
+      [idx]: !prev[idx]
+    }));
+  };
+
+  const toggleShowAllPasswords = () => {
+    const next = !allPasswordsVisible;
+    setAllPasswordsVisible(next);
+    const updated = {};
+    accounts.forEach((_, idx) => {
+      updated[idx] = next;
+    });
+    setShowPasswords(updated);
+  };
 
   const syncLocalSelectionToServer = (selectionMap) => {
     try {
@@ -303,16 +322,30 @@ function AccountsManager({ scripts, onTrigger }) {
                     </span>
                   </div>
                 </th>
-                <th
-                  onClick={() => handleSort('password')}
-                  style={{ cursor: 'pointer', userSelect: 'none' }}
-                  title="Click to sort by Password"
-                >
+                <th style={{ userSelect: 'none' }}>
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                    <span>Password</span>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', color: sortConfig.key === 'password' ? 'var(--primary)' : 'var(--text-muted)' }}>
+                    <span onClick={() => handleSort('password')} style={{ cursor: 'pointer' }} title="Click to sort by Password">Password</span>
+                    <span onClick={() => handleSort('password')} style={{ display: 'inline-flex', alignItems: 'center', cursor: 'pointer', color: sortConfig.key === 'password' ? 'var(--primary)' : 'var(--text-muted)' }}>
                       {renderSortIcon('password')}
                     </span>
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); toggleShowAllPasswords(); }}
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        cursor: 'pointer',
+                        color: allPasswordsVisible ? 'var(--primary)' : 'var(--text-muted)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        padding: '2px',
+                        marginLeft: '4px',
+                        borderRadius: '4px'
+                      }}
+                      title={allPasswordsVisible ? "Hide all passwords" : "Show all passwords"}
+                    >
+                      {allPasswordsVisible ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
                   </div>
                 </th>
                 <th style={{ width: '50px', textAlign: 'right' }}>Actions</th>
@@ -354,14 +387,36 @@ function AccountsManager({ scripts, onTrigger }) {
                         />
                       </td>
                       <td>
-                        <input
-                          type="password"
-                          className="input-field"
-                          style={{ width: '100%' }}
-                          value={acc.password}
-                          onChange={(e) => updateAccount(idx, 'password', e.target.value)}
-                          placeholder="••••••••"
-                        />
+                        <div style={{ position: 'relative', display: 'flex', alignItems: 'center', width: '100%' }}>
+                          <input
+                            type={showPasswords[idx] ? "text" : "password"}
+                            className="input-field"
+                            style={{ width: '100%', paddingRight: '2.5rem' }}
+                            value={acc.password}
+                            onChange={(e) => updateAccount(idx, 'password', e.target.value)}
+                            placeholder="••••••••"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => toggleShowPassword(idx)}
+                            style={{
+                              position: 'absolute',
+                              right: '0.6rem',
+                              background: 'transparent',
+                              border: 'none',
+                              cursor: 'pointer',
+                              color: showPasswords[idx] ? 'var(--primary)' : 'var(--text-muted)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              padding: '2px',
+                              borderRadius: '4px'
+                            }}
+                            title={showPasswords[idx] ? "Hide password" : "Show password"}
+                          >
+                            {showPasswords[idx] ? <EyeOff size={16} /> : <Eye size={16} />}
+                          </button>
+                        </div>
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <button

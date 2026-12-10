@@ -1,6 +1,6 @@
 const { logBotError, logBotSuccess } = require('./logger');
 const { nukePopups, clearDashboard } = require('./nuke_helper');
-const { ensureMeeshoLogin, getContextOptionsWithSession, DASHBOARD_URL } = require('./meesho_auth_helper');
+const { ensureMeeshoLogin, getContextOptionsWithSession, DASHBOARD_URL, smartBatchPacing } = require('./meesho_auth_helper');
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -441,10 +441,8 @@ async function runBot() {
         const result = await asyncLocalStorage.run(account.username, () => processAccount(browser, account));
         results.push(result);
 
-        if (i < accounts.length - 1) {
-            console.log("Waiting 5 seconds before next account...");
-            await new Promise(r => setTimeout(r, 5000));
-        }
+        const hitAkamai = result && result.globalError && (result.globalError.includes('Akamai') || result.globalError.includes('Access Denied'));
+        await smartBatchPacing(i, accounts.length, hitAkamai);
     }
 
     console.log("\nAll accounts processed.");

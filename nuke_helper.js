@@ -32,7 +32,7 @@ async function handleProceedToUpload(page) {
             .or(page.locator('button, [role="button"], a').filter({ hasText: /Proceed to Upload/i }))
             .first();
 
-        if (await proceedBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
+        if (await proceedBtn.isVisible({ timeout: 250 }).catch(() => false)) {
             console.log("  > [handleProceedToUpload] Detected 'Proceed to Upload' popup! Clicking 'Proceed to Upload'...");
             await proceedBtn.click({ timeout: 3000 }).catch(() => proceedBtn.evaluate(el => el.click()));
             await page.waitForTimeout(1500);
@@ -107,50 +107,21 @@ async function injectBackgroundPoller(page) {
                         }
                     }
 
-                    // 1. Close buttons matching SVG / cross icons / close labels
-                    const allEls = Array.from(document.querySelectorAll('div, span, button, a, img, svg, p, h4, h2'));
+                    // 1. Close buttons matching SVG / cross icons / close labels (targeted selector)
+                    const allEls = Array.from(document.querySelectorAll('img[src*="cross"], [style*="cross"], [aria-label="close" i], [aria-label="close modal" i], [aria-label="dismiss" i], [class*="close-icon" i], [class*="close-modal" i]'));
+                    let pollerClicks = 0;
                     for (const el of allEls) {
-                        let isClose = false;
+                        if (pollerClicks >= 5) break;
+                        if (isProtectedElement(el)) continue;
+                        if (el.closest && el.closest('[class*="notification" i]')) continue;
 
-                        // Check attributes for cross or close
-                        if (el.attributes) {
-                            for (let j = 0; j < el.attributes.length; j++) {
-                                const val = (el.attributes[j].value || '').toLowerCase();
-                                if (/cross[-_](black|grey|gray|white)\.svg/.test(val) || val === 'close' || val.includes('close-icon') || val.includes('close-modal')) {
-                                    isClose = true;
-                                    break;
-                                }
+                        const clickable = el.closest('button') || el.closest('a') || el;
+                        if (clickable && window.getComputedStyle(clickable).display !== 'none') {
+                            clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                            if (typeof clickable.click === 'function') {
+                                clickable.click();
                             }
-                        }
-
-                        // Check computed style background
-                        if (!isClose) {
-                            const computedStyle = window.getComputedStyle(el);
-                            const bgImg = computedStyle.backgroundImage || '';
-                            if (/cross[-_](black|grey|gray|white)\.svg/.test(bgImg)) {
-                                isClose = true;
-                            }
-                        }
-
-                        // Check aria-label or text content
-                        if (!isClose && (el.tagName === 'BUTTON' || el.tagName === 'SPAN' || el.tagName === 'DIV' || el.tagName === 'SVG')) {
-                            const aria = (el.getAttribute('aria-label') || '').toLowerCase();
-                            if (aria === 'close' || aria === 'close modal' || aria === 'dismiss') {
-                                isClose = true;
-                            }
-                        }
-
-                        if (isClose) {
-                            // SKIP IF PROTECTED (OTP or Proceed to Upload modal)
-                            if (isProtectedElement(el)) continue;
-
-                            const clickable = el.closest('button') || el.closest('a') || el;
-                            if (clickable && window.getComputedStyle(clickable).display !== 'none') {
-                                clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                                if (typeof clickable.click === 'function') {
-                                    clickable.click();
-                                }
-                            }
+                            pollerClicks++;
                         }
                     }
 
@@ -275,52 +246,24 @@ async function nukePopups(page) {
             }
             if (authorisedSpecial) return { authClicked: true, actionTaken: true };
 
-            // 0.1 Click explicitly specified Close SVG/Image buttons (like Meesho's cross-black/grey/white SVGs)
-            const allElements = Array.from(document.querySelectorAll('div, span, button, a, img, svg, p, h4, h2'));
-            for (const el of allElements) {
+            // 0.1 Click explicitly specified Close SVG/Image buttons (avoid calling getComputedStyle on thousands of DOM nodes)
+            const candidateEls = Array.from(document.querySelectorAll('img[src*="cross"], [style*="cross"], [aria-label="close" i], [aria-label="close modal" i], [aria-label="dismiss" i], [class*="close-icon" i], [class*="close-modal" i]'));
+            let clicksThisPass = 0;
+            for (const el of candidateEls) {
+                if (clicksThisPass >= 5) break;
                 try {
-                    let hasSvg = false;
+                    if (isProtectedElement(el)) continue;
+                    // Never click individual notification item dismiss buttons; section 1 hides the whole drawer
+                    if (el.closest && el.closest('[class*="notification" i]')) continue;
 
-                    // 1. Check all HTML attributes (e.g. src, style, data-src, etc.)
-                    if (el.attributes) {
-                        for (let j = 0; j < el.attributes.length; j++) {
-                            const val = (el.attributes[j].value || '').toLowerCase();
-                            if (/cross[-_](black|grey|gray|white)\.svg/.test(val) || val === 'close' || val.includes('close-icon') || val.includes('close-modal')) {
-                                hasSvg = true;
-                                break;
-                            }
+                    const clickable = el.closest('button') || el.closest('a') || el;
+                    if (clickable && window.getComputedStyle(clickable).display !== 'none') {
+                        clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                        if (typeof clickable.click === 'function') {
+                            clickable.click();
                         }
-                    }
-
-                    // 2. Check stylesheet/computed background-image if not found in attributes
-                    if (!hasSvg) {
-                        const computedStyle = window.getComputedStyle(el);
-                        const bgImg = computedStyle.backgroundImage || '';
-                        if (/cross[-_](black|grey|gray|white)\.svg/.test(bgImg)) {
-                            hasSvg = true;
-                        }
-                    }
-
-                    if (!hasSvg && (el.tagName === 'BUTTON' || el.tagName === 'SPAN' || el.tagName === 'DIV' || el.tagName === 'SVG')) {
-                        const aria = (el.getAttribute('aria-label') || '').toLowerCase();
-                        if (aria === 'close' || aria === 'close modal' || aria === 'dismiss') {
-                            hasSvg = true;
-                        }
-                    }
-
-                    if (hasSvg) {
-                        if (!isProtectedElement(el)) {
-                            const clickable = el.closest('button') || el.closest('a') || el;
-                            if (clickable && window.getComputedStyle(clickable).display !== 'none') {
-                                // Dispatch low-level mouse click
-                                clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                                // Fallback standard click if function exists
-                                if (typeof clickable.click === 'function') {
-                                    clickable.click();
-                                }
-                                actionTaken = true;
-                            }
-                        }
+                        actionTaken = true;
+                        clicksThisPass++;
                     }
                 } catch (e) {}
             }
@@ -333,14 +276,16 @@ async function nukePopups(page) {
             }
 
             // 1. Target recognized annoying panels specifically and hide them
-            const allDivs = Array.from(document.querySelectorAll('div, p, h4, h2'));
-            for (const el of allDivs) {
-                if (el.innerText && (
-                    el.innerText.includes('Notifications') ||
-                    el.innerText.includes('Losing') ||
-                    el.innerText.includes('Meesho Fast Program') ||
-                    (el.innerText.includes('Announcement') && !el.innerText.includes('Important Announcements'))
-                )) {
+            const allHeaders = Array.from(document.querySelectorAll('h1, h2, h3, h4, p, span'));
+            for (const el of allHeaders) {
+                const txt = el.innerText || '';
+                if (!txt || txt.length > 200) continue;
+                if (
+                    txt.includes('Notifications') ||
+                    txt.includes('Losing') ||
+                    txt.includes('Meesho Fast Program') ||
+                    (txt.includes('Announcement') && !txt.includes('Important Announcements'))
+                ) {
                     if (isProtectedElement(el)) continue;
                     let parent = null;
                     let current = el;
@@ -392,40 +337,37 @@ async function nukePopups(page) {
                 }
             });
 
-            // 3. Fallback: try organically clicking any close SVG icons ONLY in central popups
-            document.querySelectorAll('svg').forEach(svg => {
+            // 3. Fallback: try organically clicking explicit close SVG icons ONLY in central popups
+            let svgClicks = 0;
+            document.querySelectorAll('svg[class*="close" i], svg[aria-label*="close" i]').forEach(svg => {
+                if (svgClicks >= 3) return;
                 if (isProtectedElement(svg)) return;
+                if (svg.closest && svg.closest('[class*="notification" i]')) return;
 
-                const path = svg.querySelector('path');
-                const aria = (svg.getAttribute('aria-label') || '').toLowerCase();
-                const cls = (svg.getAttribute('class') || '').toLowerCase();
-                if (cls.includes('close') || aria.includes('close') ||
-                    (path && path.getAttribute('d') && path.getAttribute('d').length < 200 && path.getAttribute('d').includes('M'))) {
-
-                    let isPopup = false;
-                    let curr = svg;
-                    let popupContainer = null;
-                    while (curr && curr.tagName !== 'BODY') {
-                        const style = window.getComputedStyle(curr);
-                        if ((style.position === 'fixed' || style.position === 'absolute') && parseInt(style.zIndex || 0) > 10) {
-                            if (style.display !== 'none') {
-                                isPopup = true;
-                                popupContainer = curr;
-                            }
-                            break;
+                let isPopup = false;
+                let curr = svg;
+                let popupContainer = null;
+                while (curr && curr.tagName !== 'BODY') {
+                    const style = window.getComputedStyle(curr);
+                    if ((style.position === 'fixed' || style.position === 'absolute') && parseInt(style.zIndex || 0) > 10) {
+                        if (style.display !== 'none') {
+                            isPopup = true;
+                            popupContainer = curr;
                         }
-                        curr = curr.parentElement;
+                        break;
                     }
+                    curr = curr.parentElement;
+                }
 
-                    // IF it's in a popup AND the popup is in the center of the screen
-                    if (isPopup && isCentral(popupContainer)) {
-                        try {
-                            const clickable = svg.closest('button') || svg;
-                            clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                            if (typeof clickable.click === 'function') clickable.click();
-                            actionTaken = true;
-                        } catch (e) { }
-                    }
+                // IF it's in a popup AND the popup is in the center of the screen
+                if (isPopup && isCentral(popupContainer)) {
+                    try {
+                        const clickable = svg.closest('button') || svg;
+                        clickable.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                        if (typeof clickable.click === 'function') clickable.click();
+                        actionTaken = true;
+                        svgClicks++;
+                    } catch (e) { }
                 }
             });
 
@@ -449,10 +391,17 @@ async function nukePopups(page) {
 
 // Function to clear dashboard immediately after login
 async function clearDashboard(page) {
+    let timer = null;
     try {
         console.log("  > Checking for dashboard ads/popups...");
-        await nukePopups(page);
+        await Promise.race([
+            nukePopups(page),
+            new Promise(resolve => { timer = setTimeout(resolve, 6000); })
+        ]);
+        if (timer) clearTimeout(timer);
+        console.log("  > Dashboard popup check complete.");
     } catch (e) {
+        if (timer) clearTimeout(timer);
         console.log("  > Error in clearDashboard: " + e.message);
     }
 }

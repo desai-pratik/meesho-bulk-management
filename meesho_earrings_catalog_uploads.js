@@ -1,6 +1,6 @@
 const { logBotError, logBotSuccess } = require('./logger');
 const { nukePopups, clearDashboard, handleProceedToUpload, checkUploadError } = require('./nuke_helper');
-const { ensureMeeshoLogin, getContextOptionsWithSession, DASHBOARD_URL } = require('./meesho_auth_helper');
+const { ensureMeeshoLogin, getContextOptionsWithSession, DASHBOARD_URL, humanDelay, handleMeeshoErrorPageSmart, isAccessDenied, smartBatchPacing } = require('./meesho_auth_helper');
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -51,9 +51,9 @@ function getUploadFiles() {
     return [];
 }
 
-// FAST MODE: Minimal delay
+// Human-like delay with natural jitter
 async function randomDelay(page) {
-    await page.waitForTimeout(2000)//s just for stability
+    await humanDelay(page, 2200, 4200);
 }
 
 // Dedicated helper to wait strictly for the bulk upload confirmation toast or modal banner
@@ -141,45 +141,9 @@ async function waitForBulkUploadConfirmation(page, username, fileName, timeoutMs
 
 
 
-// Dedicated function to handle the "We are having trouble" error page
+// Dedicated function to handle "Access Denied" and "We are having trouble" error pages like a human
 async function handleErrorPage(page) {
-    try {
-        // Check for the specific error text
-        const errorText = page.getByText('We are having trouble showing this data', { exact: false });
-        // Use waitFor instead of isVisible to avoid instant resolution
-        try {
-            await errorText.waitFor({ state: 'visible', timeout: 1000 });
-            console.log("  > Detected 'We are having trouble' error page.");
-
-            const retryBtn = page.getByRole('button', { name: /retry/i }).or(page.getByText('Retry', { exact: true }));
-            try {
-                await retryBtn.waitFor({ state: 'visible', timeout: 1000 });
-                console.log("  > Clicking 'Retry' button...");
-                await retryBtn.click({ force: true });
-                await page.waitForTimeout(3000); // Wait for reload
-
-                // Check AGAIN
-                try {
-                    await errorText.waitFor({ state: 'visible', timeout: 1000 });
-                    console.log("  > 'Retry' didn't work. Forcing Page Reload...");
-                    await page.reload();
-                    await page.waitForTimeout(5000);
-                    await clearDashboard(page);
-                } catch (e) { }
-            } catch (e) {
-                console.log("  > Error text found but 'Retry' button not visible. Reloading...");
-                await page.reload();
-                await page.waitForTimeout(5000);
-                await clearDashboard(page);
-            }
-            return true; // We handled an error
-        } catch (e) {
-            // Not visible
-        }
-    } catch (e) {
-        // Ignore errors during check
-    }
-    return false; // No error found
+    return await handleMeeshoErrorPageSmart(page, page ? page.context() : null);
 }
 
 // Helper to click with retry, popup handling, verification, AND ERROR PAGE HANDLING
@@ -226,7 +190,14 @@ async function clickWithRetry(page, locator, name, verifyLocator = null) {
                 console.log(`  > '${name}' not visible yet...`);
                 if (i === 4) console.log(`  > Debug: Current URL is ${page.url()}`);
                 await handleErrorPage(page);
-                await page.waitForTimeout(1000);
+                if (name === 'Catalog Uploads' && i >= 1 && page.url().includes('/catalogs/bulk')) {
+                    console.log("  > On /catalogs/bulk without 'Catalog Uploads' link; returning cleanly to Dashboard...");
+                    await humanDelay(page, 4000, 6500);
+                    await page.goto(DASHBOARD_URL, { timeout: 25000, waitUntil: 'domcontentloaded' }).catch(() => {});
+                    await clearDashboard(page);
+                } else {
+                    await humanDelay(page, 1200, 2200);
+                }
                 continue;
             }
 
@@ -254,6 +225,7 @@ async function clickWithRetry(page, locator, name, verifyLocator = null) {
                 const resolvedVerify = verifyLocator.first ? verifyLocator.first() : verifyLocator;
                 try {
                     await resolvedVerify.waitFor({ state: 'visible', timeout: 5000 });
+                    await humanDelay(page, 450, 1100);
                     return; // Success!
                 } catch (e) {
                     console.log(`  > Clicked '${name}', but next step didn't appear in 5s.`);
@@ -261,6 +233,7 @@ async function clickWithRetry(page, locator, name, verifyLocator = null) {
                     if (proceedClicked) {
                         try {
                             await resolvedVerify.waitFor({ state: 'visible', timeout: 5000 });
+                            await humanDelay(page, 450, 1100);
                             return; // Success after proceeding!
                         } catch (err2) {}
                     }
@@ -271,22 +244,28 @@ async function clickWithRetry(page, locator, name, verifyLocator = null) {
                         console.log("  > Retrying action after handling error page...");
                     } else {
                         if (name === 'Catalog Uploads' && i >= 2) {
-                            console.log("  > 'Catalog Uploads' stuck. Reloading page...");
-                            await page.reload();
-                            await page.waitForTimeout(5000);
+                            console.log("  > 'Catalog Uploads' stuck. Pausing and resetting to Dashboard...");
+                            await humanDelay(page, 4000, 7000);
+                            await page.goto(DASHBOARD_URL, { timeout: 25000, waitUntil: 'domcontentloaded' }).catch(() => {});
+                            await humanDelay(page, 3000, 4500);
                             await clearDashboard(page); // Clear ads again after reload
                         } else {
                             console.log("  > Retrying action...");
+                            await humanDelay(page, 1000, 2000);
                         }
                     }
                     continue; // Retry the loop
                 }
             }
+            await humanDelay(page, 400, 900);
             return; // Success (no verification needed)
         } catch (globalErr) {
-            console.log(`  > Attempt on '${name}' failed internally. Retrying...`);
+            if (globalErr.message && globalErr.message.includes('Akamai IP rate-limit')) {
+                throw globalErr;
+            }
+            console.log(`  > Attempt on '${name}' failed internally (${globalErr.message}). Retrying...`);
             await nukePopups(page);
-            await page.waitForTimeout(500);
+            await humanDelay(page, 1000, 1800);
         }
         await page.waitForTimeout(500);
     }
@@ -309,6 +288,7 @@ async function processAccount(browser, account, uploadFiles) {
         await ensureMeeshoLogin(page, context, username, password);
 
         // Loop through ALL files
+        let consecutivePanelFailures = 0;
         for (let i = 0; i < uploadFiles.length; i++) {
             if (!browser || !browser.isConnected() || !page || page.isClosed()) {
                 console.error(`[${username}] ⚠️ Browser or target page is closed. Aborting remaining files.`);
@@ -322,6 +302,8 @@ async function processAccount(browser, account, uploadFiles) {
             try {
                 // REFRESH PAGE before starting a new file
                 if (i > 0) {
+                    console.log(`[${username}] Resting briefly like a human before next file...`);
+                    await humanDelay(page, 3000, 5500);
                     console.log(`[${username}] Resetting to Dashboard for next file...`);
                     try {
                         await page.goto(DASHBOARD_URL, { timeout: 20000, waitUntil: 'domcontentloaded' });
@@ -451,6 +433,7 @@ async function processAccount(browser, account, uploadFiles) {
                 const uploadResult = await waitForBulkUploadConfirmation(page, username, fileName, 60000);
 
                 fileResults.push({ file: fileName, status: 'Success', message: uploadResult.message });
+                consecutivePanelFailures = 0;
                 await logBotSuccess(path.basename(__filename), username, `Uploaded bulk catalog file successfully: ${fileName}`, null, fileName);
 
             } catch (e) {
@@ -464,20 +447,27 @@ async function processAccount(browser, account, uploadFiles) {
                     console.log("error logging failure", err);
                 }
 
+                const isAkamaiErr = e.message && (e.message.includes('Akamai IP rate-limit') || e.message.includes('Access Denied'));
+                const isPanelNavErr = e.message && (e.message.includes('Catalog Uploads') || e.message.includes('Add Catalog in Bulk'));
+                if (isPanelNavErr || isAkamaiErr) {
+                    consecutivePanelFailures++;
+                }
+
                 const isTargetClosed = e.message && (
                     e.message.includes('Target page, context or browser has been closed') ||
                     e.message.includes('Target closed') ||
                     e.message.includes('browser has been closed')
                 );
-                if (isTargetClosed || !browser || !browser.isConnected() || !page || page.isClosed()) {
-                    console.error(`[${username}] ⚠️ Browser/page closed unexpectedly. Aborting remaining files for ${username}.`);
+                if (isTargetClosed || !browser || !browser.isConnected() || !page || page.isClosed() || isAkamaiErr || consecutivePanelFailures >= 2) {
+                    const stopReason = isAkamaiErr ? 'Akamai rate-limit / Access Denied' : (consecutivePanelFailures >= 2 ? 'Meesho panel throttled / unresponsive (stopping retries to protect IP)' : 'browser session closed');
+                    console.error(`[${username}] ⚠️ Stopping remaining files for ${username} due to: ${stopReason}.`);
                     globalError = e.message;
                     const remainingFiles = uploadFiles.slice(i + 1);
                     for (const remFile of remainingFiles) {
                         const remFileName = path.basename(remFile);
-                        fileResults.push({ file: remFileName, status: 'Failed', reason: `Aborted: browser session closed (${e.message})` });
+                        fileResults.push({ file: remFileName, status: 'Failed', reason: `Paused to protect IP: ${stopReason}` });
                         try {
-                            await logBotError(path.basename(__filename), username, `File not uploaded: ${remFileName} (Aborted: session closed)`, null, null, remFileName);
+                            await logBotError(path.basename(__filename), username, `File skipped: ${remFileName} (${stopReason})`, null, null, remFileName);
                         } catch (err) { }
                     }
                     break;
@@ -568,9 +558,8 @@ async function runBot() {
             } catch (e) { }
             browser = null;
 
-            console.log("Batch complete. Waiting 8-12 seconds to prevent rate-limiting...");
-            const delay = Math.floor(Math.random() * (12000 - 8000 + 1)) + 8000;
-            await new Promise(r => setTimeout(r, delay));
+            const hitAkamai = batchResults.some(r => r.globalError && (r.globalError.includes('Akamai') || r.globalError.includes('Access Denied') || r.globalError.includes('throttled')));
+            await smartBatchPacing(Math.floor(i / BATCH_SIZE), Math.ceil(accounts.length / BATCH_SIZE), hitAkamai);
         }
     }
 

@@ -83,9 +83,11 @@ function wrapPlaywright(chromiumLauncher) {
                 '--no-sandbox',
                 '--disable-setuid-sandbox',
                 '--disable-dev-shm-usage',
-                '--enable-features=CDPScreenshotNewSurface',
                 '--disable-blink-features=AutomationControlled',
                 '--disable-infobars',
+                '--disable-background-timer-throttling',
+                '--disable-backgrounding-occluded-windows',
+                '--disable-renderer-backgrounding',
                 '--lang=en-US,en'
             ];
             
@@ -115,12 +117,42 @@ function wrapPlaywright(chromiumLauncher) {
                 }
             }
 
+            // Prefer system Google Chrome on Windows to avoid Playwright-Chromium TLS/UA Akamai mismatches
+            if (!options.channel && process.platform === 'win32') {
+                const chromePaths = [
+                    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+                    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'
+                ];
+                if (chromePaths.some(p => fs.existsSync(p))) {
+                    options.channel = 'chrome';
+                }
+            }
+
+            // Optional proxy support via .env (MEESHO_PROXY_URL) for IP rotation if primary IP is throttled
+            if (!options.proxy && process.env.MEESHO_PROXY_URL && process.env.MEESHO_PROXY_URL.trim()) {
+                options.proxy = { server: process.env.MEESHO_PROXY_URL.trim() };
+            }
+
             let browser = null;
             try {
                 browser = await originalLaunch.call(chromiumLauncher, options);
             } catch (e) {
-                // If headed launch failed (e.g. X server issue), fall back to headless so bot still runs
-                if (!options.headless) {
+                // If channel: 'chrome' failed, retry without channel using bundled Chromium
+                if (options.channel) {
+                    console.warn('[ScreencastHelper] System Chrome launch failed, falling back to bundled Chromium:', e.message);
+                    const fallbackOpts = { ...options };
+                    delete fallbackOpts.channel;
+                    try {
+                        browser = await originalLaunch.call(chromiumLauncher, fallbackOpts);
+                    } catch (e2) {
+                        if (!fallbackOpts.headless) {
+                            fallbackOpts.headless = true;
+                            browser = await originalLaunch.call(chromiumLauncher, fallbackOpts);
+                        } else {
+                            throw e2;
+                        }
+                    }
+                } else if (!options.headless) {
                     console.warn('[ScreencastHelper] Headed launch failed, retrying in headless mode:', e.message);
                     options.headless = true;
                     browser = await originalLaunch.call(chromiumLauncher, options);
@@ -151,39 +183,108 @@ function wrapPlaywright(chromiumLauncher) {
                 const sanitizedOptions = { ...contextOptions };
                 if (!sanitizedOptions.timezoneId) sanitizedOptions.timezoneId = 'Asia/Kolkata';
                 if (!sanitizedOptions.locale) sanitizedOptions.locale = 'en-US';
-                if (!sanitizedOptions.userAgent) {
-                    sanitizedOptions.userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+                // Note: Do NOT override userAgent with a stale Chrome version in headed mode,
+                // as Chrome/131 vs actual Sec-CH-UA version triggers Akamai Bot Manager.
+                if (options.headless && !sanitizedOptions.userAgent) {
+                    sanitizedOptions.userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
                 }
 
                 const context = await originalNewContext.call(browser, sanitizedOptions);
 
-                // Inject stealth and anti-bot evasions across all contexts
+                // Minimal stealth evasion: only mask navigator.webdriver without spoofing legacy plugins/chrome objects
                 try {
                     await context.addInitScript(() => {
-                        // 1. Hide navigator.webdriver
                         Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-
-                        // 2. Mock chrome runtime object
-                        window.chrome = {
-                            runtime: {},
-                            loadTimes: function () { },
-                            csi: function () { },
-                            app: {}
-                        };
-
-                        // 3. Mock realistic languages and plugins
-                        Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
-                        const fakePlugins = [
-                            { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-                            { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: '' },
-                            { name: 'Native Client', filename: 'internal-nacl-plugin', description: '' }
-                        ];
-                        Object.defineProperty(navigator, 'plugins', { get: () => fakePlugins });
                     });
                 } catch (e) {}
 
+                function installHumanMouseBehavior(page) {
+                    try {
+                        const sampleLoc = page.locator('body');
+                        const proto = Object.getPrototypeOf(sampleLoc);
+                        if (proto && !proto._humanClickWrapped) {
+                            proto._humanClickWrapped = true;
+                            const originalLocClick = proto.click;
+                            proto.click = async function (options = {}) {
+                                const targetPage = typeof this.page === 'function' ? this.page() : null;
+                                if (targetPage && !targetPage.isClosed() && !options?.force && !targetPage._humanMouseBusy) {
+                                    const curUrl = targetPage.url() || '';
+                                    if (curUrl.includes('meesho.com')) {
+                                        targetPage._humanMouseBusy = true;
+                                        try {
+                                            if (await this.isVisible().catch(() => false)) {
+                                                const box = await this.boundingBox().catch(() => null);
+                                                if (box && box.width > 2 && box.height > 2) {
+                                                    const rx = box.x + box.width * (0.3 + Math.random() * 0.4);
+                                                    const ry = box.y + box.height * (0.3 + Math.random() * 0.4);
+                                                    const steps = Math.floor(Math.random() * 5) + 5; // 5-9 smooth steps
+                                                    await targetPage.mouse.move(rx, ry, { steps }).catch(() => {});
+                                                    const hoverMs = Math.floor(Math.random() * 110) + 70; // 70-180ms human hover
+                                                    await targetPage.waitForTimeout(hoverMs).catch(() => {});
+                                                }
+                                            }
+                                        } catch (e) {
+                                        } finally {
+                                            targetPage._humanMouseBusy = false;
+                                        }
+                                    }
+                                }
+                                return await originalLocClick.apply(this, arguments);
+                            };
+                        }
+                    } catch (e) {}
+                }
+
                 function wrapPageNavigation(page) {
+                    installHumanMouseBehavior(page);
                     const originalGoto = page.goto;
+                    const originalReload = page.reload;
+
+                    const checkDeniedAfterNav = async (targetUrl) => {
+                        try {
+                            const deniedCheck = Promise.race([
+                                (async () => {
+                                    const title = (await page.title().catch(() => '')) || '';
+                                    if (title.toLowerCase().includes('access denied')) return true;
+                                    return await page.evaluate(() => {
+                                        const body = document.body ? document.body.innerText.toLowerCase() : '';
+                                        return body.includes('access denied') && (body.includes('edgesuite.net') || body.includes('permission to access'));
+                                    }).catch(() => false);
+                                })(),
+                                new Promise(resolve => setTimeout(() => resolve(false), 3000))
+                            ]);
+                            const isDenied = await deniedCheck;
+
+                            if (isDenied) {
+                                console.error('\n⚠️ [Akamai Access Denied Detected]: Access Denied page encountered.');
+                                console.error(`  Blocked URL: ${page.url()}`);
+                                // Clear Akamai cookies on context
+                                try {
+                                    const ctx = page.context();
+                                    const allCookies = await ctx.cookies();
+                                    const cleanCookies = allCookies.filter(c => {
+                                        const name = (c.name || '').toLowerCase();
+                                        return !name.startsWith('bm_') && !name.startsWith('_abck') && !name.startsWith('ak_bmsc');
+                                    });
+                                    await ctx.clearCookies();
+                                    if (cleanCookies.length > 0) await ctx.addCookies(cleanCookies);
+                                } catch (e) {}
+
+                                if (typeof targetUrl === 'string' && !targetUrl.includes('/growth/cataloging') && !targetUrl.includes('/root/login')) {
+                                    console.error('  Auto-recovering: Pausing 25s then returning to official dashboard...\n');
+                                    await page.waitForTimeout(25000);
+                                    await originalGoto.call(page, 'https://supplier.meesho.com/panel/v3/new/growth/cataloging', { timeout: 25000, waitUntil: 'domcontentloaded' }).catch(() => {});
+                                }
+                            }
+                        } catch (e) {}
+                    };
+
+                    page.reload = async function (options) {
+                        const res = await originalReload.call(page, options);
+                        await checkDeniedAfterNav(page.url());
+                        return res;
+                    };
+
                     page.goto = async function (url, options) {
                         if (typeof url === 'string') {
                             // 1. Force HTTPS on all Meesho supplier URLs (plain HTTP triggers Akamai Access Denied)
@@ -205,31 +306,56 @@ function wrapPlaywright(chromiumLauncher) {
                                 console.log('[ScreencastHelper] 🛡️ Corrected microservice URL to official Inventory dashboard.');
                                 url = 'https://supplier.meesho.com/panel/v3/new/growth/inventory';
                             }
+
+                            // 4. Avoid full-page reloads between files when already authenticated inside the Meesho SPA!
+                            //    Using React Router goBack() or clicking 'Catalog Uploads' stays client-side (0 Akamai edge document hits).
+                            if (url === 'https://supplier.meesho.com/panel/v3/new/growth/cataloging') {
+                                const curUrl = page.url();
+                                if (curUrl && curUrl.includes('/panel/v3/new/') && !curUrl.includes('/root/login')) {
+                                    try {
+                                        const readyBtn = page.getByRole('button', { name: /Add Catalog in Bulk|Add Single Catalog/i }).first();
+                                        if (curUrl.includes('/bulk/add') || curUrl.includes('/single')) {
+                                            await page.goBack({ timeout: 3000 }).catch(() => {});
+                                            await page.waitForTimeout(800);
+                                            if (await readyBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
+                                                return null;
+                                            }
+                                        }
+                                        const sidebarCatalog = page.getByText('Catalog Uploads', { exact: false }).first();
+                                        if (await sidebarCatalog.isVisible({ timeout: 800 }).catch(() => false)) {
+                                            await sidebarCatalog.click({ timeout: 2000 }).catch(() => sidebarCatalog.evaluate(el => el.click()));
+                                            await page.waitForTimeout(800);
+                                            if (await readyBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
+                                                return null;
+                                            }
+                                        }
+                                    } catch (spaErr) {}
+                                }
+                            }
                         }
 
                         let res;
                         try {
                             res = await originalGoto.call(page, url, options);
                         } catch (err) {
-                            throw err;
+                            const msg = (err && err.message) ? err.message : String(err);
+                            if (msg.includes('net::ERR_ABORTED') && !page.isClosed()) {
+                                await page.waitForTimeout(1500).catch(() => {});
+                                await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+                                const settledUrl = page.url();
+                                // If an immediate client/server redirect completed onto Meesho panel, accept it
+                                if (settledUrl && settledUrl.includes('supplier.meesho.com/panel/v3/new/')) {
+                                    res = null;
+                                } else {
+                                    // Retry once cleanly after clearing in-flight navigation
+                                    res = await originalGoto.call(page, url, options);
+                                }
+                            } else {
+                                throw err;
+                            }
                         }
 
-                        // Check for Akamai Access Denied on resulting page
-                        try {
-                            const title = (await page.title().catch(() => '')) || '';
-                            const isDenied = title.toLowerCase().includes('access denied') || await page.evaluate(() => {
-                                const body = document.body ? document.body.innerText.toLowerCase() : '';
-                                return body.includes('access denied') && (body.includes('edgesuite.net') || body.includes('permission to access'));
-                            }).catch(() => false);
-
-                            if (isDenied) {
-                                console.error('\n⚠️ [Akamai Access Denied Detected]: Access Denied page encountered.');
-                                console.error(`  Blocked URL: ${page.url()}`);
-                                console.error('  Auto-recovering: Pausing 5s then returning to official dashboard...\n');
-                                await page.waitForTimeout(5000);
-                                await originalGoto.call(page, 'https://supplier.meesho.com/panel/v3/new/growth/cataloging', { timeout: 25000, waitUntil: 'domcontentloaded' }).catch(() => {});
-                            }
-                        } catch (e) {}
+                        await checkDeniedAfterNav(url);
 
                         return res;
                     };
@@ -274,6 +400,7 @@ async function setupScreencast(page) {
     let cdpClient = null;
     let isCapturing = false;
     let lastFrameTime = 0;
+    let lastFrameImage = null;
     let fallbackInterval = null;
 
     const emitFrame = (base64Data, url) => {
@@ -281,6 +408,7 @@ async function setupScreencast(page) {
         lastFrameTime = Date.now();
         try {
             const img = base64Data.startsWith('data:') ? base64Data : `data:image/jpeg;base64,${base64Data}`;
+            lastFrameImage = img;
             const targetUrl = url || (page.isClosed() ? '' : page.url()) || 'https://supplier.meesho.com/';
             process.send({
                 type: 'screencast',
@@ -300,18 +428,20 @@ async function setupScreencast(page) {
                 quality: 45,
                 maxWidth: 960,
                 maxHeight: 600,
-                everyNthFrame: 1 // Send on every paint so UI updates live immediately
+                everyNthFrame: 3 // Stream ~5-6 FPS without saturating Chrome DevTools or blocking page.evaluate
             });
 
             cdpClient.on('Page.screencastFrame', (frame) => {
                 // Immediately ACK frame to Chrome so Chrome never stalls
-                cdpClient.send('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => {});
+                if (cdpClient) {
+                    cdpClient.send('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => {});
+                }
 
                 if (page.isClosed() || activePage !== page) return;
 
-                // Live stream at up to 12.5 FPS (80ms throttle)
+                // Throttle IPC emissions to ~5.5 FPS (180ms)
                 const now = Date.now();
-                if (now - lastFrameTime >= 80) {
+                if (now - lastFrameTime >= 180) {
                     emitFrame(frame.data, page.url());
                 }
             });
@@ -323,9 +453,10 @@ async function setupScreencast(page) {
         }
     };
 
-    // Fast watchdog heartbeat:
-    // 1. Reconnects CDP if closed/dropped
-    // 2. If page is idle (no paints for >800ms), takes a quick screenshot so feed stays truly live
+    // Lightweight keepalive & fallback:
+    // 1. When CDP is active, NEVER run concurrent page.screenshot() (which can deadlock Playwright evaluations).
+    //    Instead re-emit lastFrameImage every 2.5s on static pages so UI stays Active.
+    // 2. Only use page.screenshot() if CDP failed to attach (!cdpClient).
     fallbackInterval = setInterval(async () => {
         if (page.isClosed() || isShuttingDown) {
             clearInterval(fallbackInterval);
@@ -335,16 +466,25 @@ async function setupScreencast(page) {
 
         const timeSinceLastFrame = Date.now() - lastFrameTime;
 
-        if (!cdpClient && timeSinceLastFrame > 1200) {
+        if (cdpClient) {
+            if (timeSinceLastFrame >= 2500 && lastFrameImage) {
+                emitFrame(lastFrameImage, page.url());
+            }
+            return;
+        }
+
+        if (timeSinceLastFrame > 2000) {
             await startCDP().catch(() => {});
         }
 
-        if (timeSinceLastFrame >= 800 && !isCapturing) {
+        if (!cdpClient && timeSinceLastFrame >= 1500 && !isCapturing) {
             isCapturing = true;
             try {
                 const screenshotBuffer = await page.screenshot({
                     type: 'jpeg',
-                    quality: 40
+                    quality: 40,
+                    animations: 'disabled',
+                    timeout: 3000
                 });
                 emitFrame(screenshotBuffer.toString('base64'), page.url());
             } catch (err) {
@@ -355,31 +495,17 @@ async function setupScreencast(page) {
                 isCapturing = false;
             }
         }
-    }, 600);
+    }, 1000);
 
-    // Immediate frame on navigation
-    page.on('framenavigated', (frame) => {
-        if (frame === page.mainFrame() && activePage === page && !page.isClosed()) {
-            setTimeout(async () => {
-                try {
-                    if (!page.isClosed() && activePage === page) {
-                        const buf = await page.screenshot({ type: 'jpeg', quality: 40 });
-                        emitFrame(buf.toString('base64'), page.url());
-                    }
-                } catch (e) {}
-            }, 100);
-        }
-    });
-
-    // Initial CDP start and immediate first frame
+    // Start CDP screencast cleanly
     await startCDP();
-    try {
-        const initialBuffer = await page.screenshot({ type: 'jpeg', quality: 40 });
-        emitFrame(initialBuffer.toString('base64'), page.url());
-    } catch (e) {}
 
     page.on('close', () => {
         clearInterval(fallbackInterval);
+        if (cdpClient) {
+            cdpClient.detach().catch(() => {});
+            cdpClient = null;
+        }
         if (activePage === page) activePage = null;
     });
 }

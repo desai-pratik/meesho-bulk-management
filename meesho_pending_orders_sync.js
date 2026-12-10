@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { logBotError, logBotSuccess } = require('./logger');
 const { connectDB } = require('./db');
-const { ensureMeeshoLogin, getContextOptionsWithSession, DASHBOARD_URL } = require('./meesho_auth_helper');
+const { ensureMeeshoLogin, getContextOptionsWithSession, DASHBOARD_URL, smartBatchPacing } = require('./meesho_auth_helper');
 
 const { AsyncLocalStorage } = require('async_hooks');
 const asyncLocalStorage = new AsyncLocalStorage();
@@ -127,6 +127,7 @@ async function runFetcher() {
         const batch = accounts.slice(i, i + BATCH_SIZE);
         console.log(`\n=== Processing Batch ${Math.floor(i / BATCH_SIZE) + 1} (${batch.length} accounts) ===`);
         await Promise.all(batch.map(account => fetchAccountStats(browser, account)));
+        await smartBatchPacing(Math.floor(i / BATCH_SIZE), Math.ceil(accounts.length / BATCH_SIZE), false);
     }
 
     console.log("\n=== ALL STATS FETCHED SUCESSFULLY ===");

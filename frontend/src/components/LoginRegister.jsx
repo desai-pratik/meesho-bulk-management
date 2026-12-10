@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Mail, Lock, User, KeyRound, AlertTriangle, CheckCircle, ArrowLeft } from 'lucide-react';
+import { Mail, Lock, User, KeyRound, AlertTriangle, CheckCircle, ArrowLeft, Eye, EyeOff } from 'lucide-react';
 import { BACKEND_URL } from '../config';
 
 function LoginRegister({ onLoginSuccess }) {
@@ -8,12 +8,15 @@ function LoginRegister({ onLoginSuccess }) {
   // Login State
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
   
   // Register State
   const [registerName, setRegisterName] = useState('');
   const [registerEmail, setRegisterEmail] = useState('');
   const [registerPassword, setRegisterPassword] = useState('');
   const [registerConfirmPassword, setRegisterConfirmPassword] = useState('');
+  const [showRegisterPassword, setShowRegisterPassword] = useState(false);
+  const [showRegisterConfirmPassword, setShowRegisterConfirmPassword] = useState(false);
   
   // OTP State
   const [otpEmail, setOtpEmail] = useState('');
@@ -23,6 +26,7 @@ function LoginRegister({ onLoginSuccess }) {
   // Forgot / Reset Password State
   const [forgotEmail, setForgotEmail] = useState('');
   const [resetNewPassword, setResetNewPassword] = useState('');
+  const [showResetNewPassword, setShowResetNewPassword] = useState(false);
 
   // General Loading & Feedback State
   const [loading, setLoading] = useState(false);
@@ -297,16 +301,34 @@ function LoginRegister({ onLoginSuccess }) {
                   Forgot Password?
                 </button>
               </div>
-              <div className="input-with-icon">
+              <div className="input-with-icon" style={{ position: 'relative' }}>
                 <Lock size={18} />
                 <input
-                  type="password"
+                  type={showLoginPassword ? "text" : "password"}
                   className="input-field"
+                  style={{ paddingRight: '2.5rem' }}
                   placeholder="••••••••"
                   value={loginPassword}
                   onChange={(e) => setLoginPassword(e.target.value)}
                   required
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowLoginPassword(!showLoginPassword)}
+                  style={{
+                    position: 'absolute',
+                    right: '0.75rem',
+                    background: 'transparent',
+                    border: 'none',
+                    cursor: 'pointer',
+                    color: showLoginPassword ? 'var(--primary)' : 'var(--text-muted)',
+                    display: 'flex',
+                    alignItems: 'center'
+                  }}
+                  title={showLoginPassword ? "Hide password" : "Show password"}
+                >
+                  {showLoginPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
               </div>
             </div>
 
@@ -359,31 +381,67 @@ function LoginRegister({ onLoginSuccess }) {
 
             <div className="input-group">
               <label>Password</label>
-              <div className="input-with-icon">
+              <div className="input-with-icon" style={{ position: 'relative' }}>
                 <Lock size={18} />
                 <input
-                  type="password"
+                  type={showRegisterPassword ? "text" : "password"}
                   className="input-field"
+                  style={{ paddingRight: '2.5rem' }}
                   placeholder="Minimum 6 characters"
                   value={registerPassword}
                   onChange={(e) => setRegisterPassword(e.target.value)}
                   required
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowRegisterPassword(!showRegisterPassword)}
+                  style={{
+                    position: 'absolute',
+                    right: '0.75rem',
+                    background: 'transparent',
+                    border: 'none',
+                    cursor: 'pointer',
+                    color: showRegisterPassword ? 'var(--primary)' : 'var(--text-muted)',
+                    display: 'flex',
+                    alignItems: 'center'
+                  }}
+                  title={showRegisterPassword ? "Hide password" : "Show password"}
+                >
+                  {showRegisterPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
               </div>
             </div>
 
             <div className="input-group">
               <label>Confirm Password</label>
-              <div className="input-with-icon">
+              <div className="input-with-icon" style={{ position: 'relative' }}>
                 <Lock size={18} />
                 <input
-                  type="password"
+                  type={showRegisterConfirmPassword ? "text" : "password"}
                   className="input-field"
+                  style={{ paddingRight: '2.5rem' }}
                   placeholder="••••••••"
                   value={registerConfirmPassword}
                   onChange={(e) => setRegisterConfirmPassword(e.target.value)}
                   required
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowRegisterConfirmPassword(!showRegisterConfirmPassword)}
+                  style={{
+                    position: 'absolute',
+                    right: '0.75rem',
+                    background: 'transparent',
+                    border: 'none',
+                    cursor: 'pointer',
+                    color: showRegisterConfirmPassword ? 'var(--primary)' : 'var(--text-muted)',
+                    display: 'flex',
+                    alignItems: 'center'
+                  }}
+                  title={showRegisterConfirmPassword ? "Hide password" : "Show password"}
+                >
+                  {showRegisterConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
               </div>
             </div>
 
@@ -483,16 +541,34 @@ function LoginRegister({ onLoginSuccess }) {
 
             <div className="input-group">
               <label>New Password</label>
-              <div className="input-with-icon">
+              <div className="input-with-icon" style={{ position: 'relative' }}>
                 <Lock size={18} />
                 <input
-                  type="password"
+                  type={showResetNewPassword ? "text" : "password"}
                   className="input-field"
+                  style={{ paddingRight: '2.5rem' }}
                   placeholder="Minimum 6 characters"
                   value={resetNewPassword}
                   onChange={(e) => setResetNewPassword(e.target.value)}
                   required
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowResetNewPassword(!showResetNewPassword)}
+                  style={{
+                    position: 'absolute',
+                    right: '0.75rem',
+                    background: 'transparent',
+                    border: 'none',
+                    cursor: 'pointer',
+                    color: showResetNewPassword ? 'var(--primary)' : 'var(--text-muted)',
+                    display: 'flex',
+                    alignItems: 'center'
+                  }}
+                  title={showResetNewPassword ? "Hide password" : "Show password"}
+                >
+                  {showResetNewPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
               </div>
             </div>
 

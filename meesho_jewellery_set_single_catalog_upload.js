@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { logBotError, logBotSuccess } = require('./logger');
 const { nukePopups, clearDashboard } = require('./nuke_helper');
-const { ensureMeeshoLogin, getContextOptionsWithSession, DASHBOARD_URL } = require('./meesho_auth_helper');
+const { ensureMeeshoLogin, getContextOptionsWithSession, DASHBOARD_URL, smartBatchPacing } = require('./meesho_auth_helper');
 const { connectDB } = require('./db');
 
 const { AsyncLocalStorage } = require('async_hooks');
@@ -559,8 +559,10 @@ async function runBot() {
     
     const browser = await chromium.launch({ headless: process.env.HEADLESS === 'true' ? true : false, args: ['--start-maximized'] });
     
-    for (const acc of accounts) {
+    for (let i = 0; i < accounts.length; i++) {
+        const acc = accounts[i];
         await asyncLocalStorage.run(acc.username, () => processAccount(browser, acc, groups, defaults));
+        await smartBatchPacing(i, accounts.length, false);
     }
     
     await browser.close();
