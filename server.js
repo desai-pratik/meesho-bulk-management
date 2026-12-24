@@ -706,7 +706,8 @@ app.post('/api/accounts', async (req, res) => {
             await accountsColl.insertMany(accounts.map(acc => ({
                 username: acc.username.trim(),
                 password: acc.password.trim(),
-                name: acc.name ? acc.name.trim() : ''
+                name: acc.name ? acc.name.trim() : '',
+                storeLink: acc.storeLink ? acc.storeLink.trim() : ''
             })));
         }
 

@@ -1,8 +1,22 @@
 import { useState, useEffect } from 'react';
-import { Plus, Trash2, Save, Search, CheckCircle2 } from 'lucide-react';
+import { Plus, Trash2, Save, Search, CheckCircle2, ExternalLink } from 'lucide-react';
 import { BACKEND_URL } from '../config';
 
 const LOCAL_STORAGE_KEY = 'selected_accounts';
+
+function getResolvedStoreUrl(acc) {
+  const rawLink = (acc?.storeLink || '').trim();
+  if (rawLink) {
+    if (/^https?:\/\//i.test(rawLink)) return rawLink;
+    if (/^(www\.)?meesho\.com\//i.test(rawLink)) return `https://${rawLink.replace(/^\/+/, '')}`;
+    return `https://www.meesho.com/${rawLink.replace(/^\/+/, '')}`;
+  }
+  const cleanName = (acc?.name || '').trim().replace(/[^a-zA-Z0-9]/g, '');
+  if (cleanName) {
+    return `https://www.meesho.com/${cleanName}`;
+  }
+  return '';
+}
 
 function AccountsManager({ scripts, onTrigger }) {
   const [accounts, setAccounts] = useState([]);
@@ -73,7 +87,7 @@ function AccountsManager({ scripts, onTrigger }) {
   }, []);
 
   const addAccount = () => {
-    setAccounts([...accounts, { username: '', password: '', name: '', isActive: true }]);
+    setAccounts([...accounts, { username: '', password: '', name: '', storeLink: '', isActive: true }]);
   };
 
   const updateAccount = (index, field, value) => {
@@ -202,6 +216,7 @@ function AccountsManager({ scripts, onTrigger }) {
               </th>
               <th>Email / Phone</th>
               <th>Company Name (Optional)</th>
+              <th>Live Store Link</th>
               <th>Password</th>
               <th style={{ width: '50px', textAlign: 'right' }}>Actions</th>
             </tr>
@@ -213,10 +228,12 @@ function AccountsManager({ scripts, onTrigger }) {
                 if (!searchQuery) return true;
                 const q = searchQuery.toLowerCase();
                 return (acc.username && acc.username.toLowerCase().includes(q)) ||
-                  (acc.name && acc.name.toLowerCase().includes(q));
+                  (acc.name && acc.name.toLowerCase().includes(q)) ||
+                  (acc.storeLink && acc.storeLink.toLowerCase().includes(q));
               })
               .map((acc) => {
                 const idx = acc.originalIndex;
+                const resolvedStoreUrl = getResolvedStoreUrl(acc);
                 return (
                   <tr key={idx}>
                     <td style={{ textAlign: 'center' }}>
@@ -245,8 +262,32 @@ function AccountsManager({ scripts, onTrigger }) {
                         style={{ width: '100%' }}
                         value={acc.name || ''}
                         onChange={(e) => updateAccount(idx, 'name', e.target.value)}
-                        placeholder="e.g. SHREEJI NEW"
+                        placeholder="e.g. Gopinathjewel"
                       />
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <input
+                          type="text"
+                          className="input-field"
+                          style={{ width: '100%' }}
+                          value={acc.storeLink || ''}
+                          onChange={(e) => updateAccount(idx, 'storeLink', e.target.value)}
+                          placeholder={resolvedStoreUrl || 'https://www.meesho.com/Gopinathjewel'}
+                        />
+                        {resolvedStoreUrl && (
+                          <a
+                            href={resolvedStoreUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-primary"
+                            style={{ padding: '0.5rem', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
+                            title={`Open Live Store: ${resolvedStoreUrl}`}
+                          >
+                            <ExternalLink size={16} />
+                          </a>
+                        )}
+                      </div>
                     </td>
                     <td>
                       <input
