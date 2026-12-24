@@ -1,13 +1,193 @@
 import { useState, useEffect, useRef } from 'react';
 import { Globe, Lock, Tv, Loader2, Terminal, ChevronDown, ChevronUp } from 'lucide-react';
 
+const FEED_STYLES = `
+  @keyframes pulse {
+    0% { transform: scale(0.95); opacity: 0.5; }
+    50% { transform: scale(1.1); opacity: 1; }
+    100% { transform: scale(0.95); opacity: 0.5; }
+  }
+  @keyframes rotate {
+    100% { transform: rotate(360deg); }
+  }
+  .browser-mockup {
+    background: #151824;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    overflow: hidden;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+    transition: all 0.3s ease;
+  }
+  .browser-header {
+    background: #1e2230;
+    padding: 8px 16px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    border-bottom: 1px solid var(--border-color);
+  }
+  .browser-dots {
+    display: flex;
+    gap: 6px;
+  }
+  .browser-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+  }
+  .browser-address-bar {
+    background: #0f111a;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    flex-grow: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 12px;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+    font-family: monospace;
+    max-width: 60%;
+    margin: 0 auto;
+  }
+  .browser-viewport {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    max-height: 550px;
+    min-height: 350px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #0d0e15;
+    overflow: hidden;
+  }
+  .browser-image {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: contain;
+  }
+  .browser-empty-state {
+    text-align: center;
+    padding: 3rem;
+    color: var(--text-muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1rem;
+  }
+  .browser-loading {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1rem;
+    color: var(--text-muted);
+  }
+  .spinner-icon {
+    animation: rotate 1.5s linear infinite;
+    color: var(--primary);
+  }
+
+  /* Overlay Terminal UI (no heavy blur compositor layer over live video canvas) */
+  .overlay-terminal {
+    position: absolute;
+    bottom: 16px;
+    left: 16px;
+    width: 480px;
+    max-width: calc(100% - 32px);
+    z-index: 100;
+    background: rgba(10, 12, 22, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 12px;
+    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: height 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .overlay-terminal.collapsed {
+    height: 38px;
+  }
+  .overlay-terminal.expanded {
+    height: 440px;
+  }
+  .overlay-terminal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 16px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    background: rgba(255, 255, 255, 0.02);
+    cursor: pointer;
+    user-select: none;
+  }
+  .overlay-terminal.collapsed .overlay-terminal-header {
+    border-bottom: none;
+  }
+  .overlay-terminal-logs {
+    flex-grow: 1;
+    padding: 12px 16px;
+    overflow-y: auto;
+    font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+    font-size: 11px;
+    line-height: 1.5;
+    color: #f1f5f9;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    text-align: left;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 15%);
+    mask-image: linear-gradient(to bottom, transparent 0%, black 15%);
+  }
+  .overlay-terminal-logs::-webkit-scrollbar {
+    width: 4px;
+  }
+  .overlay-terminal-logs::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .overlay-terminal-logs::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.15);
+    border-radius: 4px;
+  }
+  .overlay-terminal-logs::-webkit-scrollbar-thumb:hover {
+    background: var(--primary);
+  }
+  .log-badge {
+    background: rgba(99, 102, 241, 0.12);
+    border: 1px solid rgba(99, 102, 241, 0.2);
+    color: #a5b4fc;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 9px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-right: 8px;
+    display: inline-flex;
+    align-items: center;
+  }
+`;
+
 function LiveBrowserFeed({ socket, scripts, logs }) {
-  const [screencast, setScreencast] = useState(null);
+  const [hasFrame, setHasFrame] = useState(false);
   const [currentUrl, setCurrentUrl] = useState('');
   const [activeScriptName, setActiveScriptName] = useState('');
   const [isTerminalCollapsed, setIsTerminalCollapsed] = useState(false);
 
   const terminalEndRef = useRef(null);
+  const canvasRef = useRef(null);
+  const scriptsRef = useRef(scripts);
+  const hasFrameRef = useRef(false);
+  const currentUrlRef = useRef('');
+  const activeScriptNameRef = useRef('');
+  const latestFrameRef = useRef('');
+  const lastRenderedImageRef = useRef('');
+  const decodingRef = useRef(false);
+
+  useEffect(() => {
+    scriptsRef.current = scripts;
+  }, [scripts]);
 
   // Check if any script is currently running
   const runningScript = scripts?.find(s => s.isRunning);
@@ -35,33 +215,140 @@ function LiveBrowserFeed({ socket, scripts, logs }) {
     }
   }, [filteredLogs, isTerminalCollapsed]);
 
+  const drawLatestFrame = async () => {
+    if (decodingRef.current || document.visibilityState === 'hidden') return;
+    const frameUri = latestFrameRef.current;
+    const canvas = canvasRef.current;
+    if (!frameUri || !canvas || frameUri === lastRenderedImageRef.current) return;
+
+    decodingRef.current = true;
+    try {
+      while (
+        latestFrameRef.current &&
+        latestFrameRef.current !== lastRenderedImageRef.current &&
+        document.visibilityState !== 'hidden' &&
+        canvasRef.current
+      ) {
+        const nextUri = latestFrameRef.current;
+        const targetCanvas = canvasRef.current;
+
+        if (typeof createImageBitmap === 'function') {
+          const response = await fetch(nextUri);
+          const blob = await response.blob();
+          const bitmap = await createImageBitmap(blob);
+          try {
+            if (canvasRef.current === targetCanvas && targetCanvas) {
+              if (targetCanvas.width !== bitmap.width || targetCanvas.height !== bitmap.height) {
+                targetCanvas.width = bitmap.width;
+                targetCanvas.height = bitmap.height;
+              }
+              const ctx = targetCanvas.getContext('2d', { alpha: false });
+              if (ctx) {
+                ctx.drawImage(bitmap, 0, 0);
+              }
+            }
+          } finally {
+            bitmap.close();
+          }
+        } else {
+          await new Promise((resolve) => {
+            const img = new Image();
+            img.onload = () => {
+              if (targetCanvas) {
+                if (targetCanvas.width !== img.naturalWidth || targetCanvas.height !== img.naturalHeight) {
+                  targetCanvas.width = img.naturalWidth || 960;
+                  targetCanvas.height = img.naturalHeight || 600;
+                }
+                const ctx = targetCanvas.getContext('2d', { alpha: false });
+                if (ctx) ctx.drawImage(img, 0, 0);
+              }
+              img.src = '';
+              resolve();
+            };
+            img.onerror = () => {
+              img.src = '';
+              resolve();
+            };
+            img.src = nextUri;
+          });
+        }
+
+        lastRenderedImageRef.current = nextUri;
+        if (!hasFrameRef.current) {
+          hasFrameRef.current = true;
+          setHasFrame(true);
+        }
+      }
+    } catch (e) {
+      // Ignore transient decode cancellation
+    } finally {
+      decodingRef.current = false;
+    }
+  };
+
   useEffect(() => {
     if (!socket) return;
 
     const handleScreencast = (data) => {
       if (!data || !data.image) return;
-      // Find the display name for the script
-      const scriptInfo = scripts?.find(s => s.filename === data.script);
-      const displayName = scriptInfo ? scriptInfo.name : data.script;
 
-      setScreencast(data.image);
-      setCurrentUrl(data.url || 'https://supplier.meesho.com/');
-      setActiveScriptName(displayName);
+      const scriptInfo = scriptsRef.current?.find(s => s.filename === data.script);
+      const displayName = scriptInfo ? scriptInfo.name : data.script;
+      const nextUrl = data.url || 'https://supplier.meesho.com/';
+
+      if (currentUrlRef.current !== nextUrl) {
+        currentUrlRef.current = nextUrl;
+        setCurrentUrl(nextUrl);
+      }
+      if (activeScriptNameRef.current !== displayName) {
+        activeScriptNameRef.current = displayName;
+        setActiveScriptName(displayName);
+      }
+
+      latestFrameRef.current = data.image;
+      drawLatestFrame();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        drawLatestFrame();
+      }
     };
 
     socket.on('screencast', handleScreencast);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       socket.off('screencast', handleScreencast);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [socket, scripts]);
+  }, [socket]);
+
+  // Draw queued frame if runningScript just mounted the canvas
+  useEffect(() => {
+    if (runningScript && latestFrameRef.current) {
+      drawLatestFrame();
+    }
+  }, [runningScript]);
 
   // Reset the feed only when scripts are loaded and none is running
   useEffect(() => {
     if (scripts && scripts.length > 0 && !runningScript) {
-      setScreencast(null);
+      latestFrameRef.current = '';
+      lastRenderedImageRef.current = '';
+      hasFrameRef.current = false;
+      currentUrlRef.current = '';
+      activeScriptNameRef.current = '';
+      setHasFrame(false);
       setCurrentUrl('');
       setActiveScriptName('');
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     }
   }, [runningScript, scripts]);
 
@@ -96,175 +383,7 @@ function LiveBrowserFeed({ socket, scripts, logs }) {
         )}
       </h3>
 
-      <style>{`
-        @keyframes pulse {
-          0% { transform: scale(0.95); opacity: 0.5; }
-          50% { transform: scale(1.1); opacity: 1; }
-          100% { transform: scale(0.95); opacity: 0.5; }
-        }
-        @keyframes rotate {
-          100% { transform: rotate(360deg); }
-        }
-        .browser-mockup {
-          background: #151824;
-          border: 1px solid var(--border-color);
-          border-radius: 8px;
-          overflow: hidden;
-          box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
-          transition: all 0.3s ease;
-        }
-        .browser-header {
-          background: #1e2230;
-          padding: 8px 16px;
-          display: flex;
-          align-items: center;
-          gap: 16px;
-          border-bottom: 1px solid var(--border-color);
-        }
-        .browser-dots {
-          display: flex;
-          gap: 6px;
-        }
-        .browser-dot {
-          width: 10px;
-          height: 10px;
-          border-radius: 50%;
-        }
-        .browser-address-bar {
-          background: #0f111a;
-          border: 1px solid var(--border-color);
-          border-radius: 4px;
-          flex-grow: 1;
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          padding: 4px 12px;
-          color: var(--text-muted);
-          font-size: 0.8rem;
-          font-family: monospace;
-          max-width: 60%;
-          margin: 0 auto;
-        }
-        .browser-viewport {
-          position: relative;
-          width: 100%;
-          aspect-ratio: 16 / 10;
-          max-height: 550px;
-          min-height: 350px;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          background: #0d0e15;
-          overflow: hidden;
-        }
-        .browser-image {
-          width: 100%;
-          height: 100%;
-          display: block;
-          object-fit: contain;
-        }
-        .browser-empty-state {
-          text-align: center;
-          padding: 3rem;
-          color: var(--text-muted);
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          gap: 1rem;
-        }
-        .browser-loading {
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          gap: 1rem;
-          color: var(--text-muted);
-        }
-        .spinner-icon {
-          animation: rotate 1.5s linear infinite;
-          color: var(--primary);
-        }
-
-        /* Premium Overlay Terminal UI */
-        .overlay-terminal {
-          position: absolute;
-          bottom: 16px;
-          left: 16px;
-          width: 480px;
-          max-width: calc(100% - 32px);
-          z-index: 100;
-          background: rgba(10, 12, 22, 0.6);
-          backdrop-filter: blur(20px) saturate(180%);
-          -webkit-backdrop-filter: blur(20px) saturate(180%);
-          border: 1px solid rgba(255, 255, 255, 0.08);
-          border-radius: 12px;
-          box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-          display: flex;
-          flex-direction: column;
-          overflow: hidden;
-          transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
-        }
-        .overlay-terminal.collapsed {
-          height: 38px;
-        }
-        .overlay-terminal.expanded {
-          height: 440px;
-        }
-        .overlay-terminal-header {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          padding: 8px 16px;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-          background: rgba(255, 255, 255, 0.02);
-          cursor: pointer;
-          user-select: none;
-        }
-        .overlay-terminal.collapsed .overlay-terminal-header {
-          border-bottom: none;
-        }
-        .overlay-terminal-logs {
-          flex-grow: 1;
-          padding: 12px 16px;
-          overflow-y: auto;
-          font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
-          font-size: 11px;
-          line-height: 1.5;
-          color: #f1f5f9;
-          display: flex;
-          flex-direction: column;
-          gap: 6px;
-          text-align: left;
-          -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 15%);
-          mask-image: linear-gradient(to bottom, transparent 0%, black 15%);
-        }
-        .overlay-terminal-logs::-webkit-scrollbar {
-          width: 4px;
-        }
-        .overlay-terminal-logs::-webkit-scrollbar-track {
-          background: transparent;
-        }
-        .overlay-terminal-logs::-webkit-scrollbar-thumb {
-          background: rgba(255, 255, 255, 0.15);
-          border-radius: 4px;
-        }
-        .overlay-terminal-logs::-webkit-scrollbar-thumb:hover {
-          background: var(--primary);
-        }
-        .log-badge {
-          background: rgba(99, 102, 241, 0.12);
-          border: 1px solid rgba(99, 102, 241, 0.2);
-          color: #a5b4fc;
-          padding: 1px 6px;
-          border-radius: 4px;
-          font-size: 9px;
-          font-weight: 600;
-          text-transform: uppercase;
-          letter-spacing: 0.5px;
-          margin-right: 8px;
-          display: inline-flex;
-          align-items: center;
-        }
-      `}</style>
+      <style>{FEED_STYLES}</style>
 
       <div className="browser-mockup">
         {/* Browser Header Bar */}
@@ -295,19 +414,21 @@ function LiveBrowserFeed({ socket, scripts, logs }) {
         {/* Browser Page Viewport */}
         <div className="browser-viewport">
           {runningScript ? (
-            screencast ? (
-              <img
-                src={screencast}
-                alt="Automated browser feed"
+            <>
+              <canvas
+                ref={canvasRef}
+                aria-label="Automated browser feed"
                 className="browser-image"
+                style={{ display: hasFrame ? 'block' : 'none' }}
               />
-            ) : (
-              <div className="browser-loading">
-                <Loader2 size={40} className="spinner-icon" />
-                <div style={{ fontWeight: '500' }}>Initializing Live Stream...</div>
-                <div style={{ fontSize: '0.8rem' }}>Running bot: <strong style={{ color: 'white' }}>{runningScript.name}</strong></div>
-              </div>
-            )
+              {!hasFrame && (
+                <div className="browser-loading">
+                  <Loader2 size={40} className="spinner-icon" />
+                  <div style={{ fontWeight: '500' }}>Initializing Live Stream...</div>
+                  <div style={{ fontSize: '0.8rem' }}>Running bot: <strong style={{ color: 'white' }}>{runningScript.name}</strong></div>
+                </div>
+              )}
+            </>
           ) : (
             <div className="browser-empty-state">
               <Tv size={64} style={{ color: 'rgba(255,255,255,0.05)', transform: 'rotateX(180deg)' }} />

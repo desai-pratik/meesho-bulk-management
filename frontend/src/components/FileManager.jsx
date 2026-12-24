@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import { UploadCloud, File, Trash2 } from 'lucide-react';
 import { BACKEND_URL } from '../config';
+import { unlockAlertAudio, playUploadSuccessSound, playUploadErrorSound } from '../utils/alertSound';
 
-function FileManager({ onUpdateFileCount }) {
+function FileManager({ onUpdateFileCount, soundEnabled = true }) {
   const [files, setFiles] = useState([]);
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [uploading, setUploading] = useState(false);
@@ -28,11 +29,14 @@ function FileManager({ onUpdateFileCount }) {
     const rawFiles = event.target?.files || event;
     if (!rawFiles || rawFiles.length === 0) return;
 
+    if (soundEnabled) unlockAlertAudio();
+
     const fileList = Array.from(rawFiles);
     const xlsxFiles = fileList.filter(f => f.name.toLowerCase().endsWith('.xlsx'));
     const rejectedFiles = fileList.filter(f => !f.name.toLowerCase().endsWith('.xlsx'));
 
     if (xlsxFiles.length === 0) {
+      if (soundEnabled) playUploadErrorSound();
       alert("Only .xlsx files are allowed. Please select Excel (.xlsx) files.");
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
@@ -55,12 +59,15 @@ function FileManager({ onUpdateFileCount }) {
       });
       const data = await res.json();
       if (data.success) {
+        if (soundEnabled) playUploadSuccessSound();
         fetchFiles();
       } else {
+        if (soundEnabled) playUploadErrorSound();
         alert("Upload failed: " + data.error);
       }
     } catch (e) {
       console.error(e);
+      if (soundEnabled) playUploadErrorSound();
       alert("Failed to connect to backend for upload.");
     } finally {
       setUploading(false);

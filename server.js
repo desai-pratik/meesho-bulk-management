@@ -38,6 +38,7 @@ const io = new Server(server, {
 
 // Map of currently running processes
 const activeProcesses = new Map();
+const recentlyStoppedByUser = new Set();
 const lastScreencast = new Map();
 const recentLogs = new Map();
 
@@ -1945,7 +1946,14 @@ app.post('/api/run/:scriptName', async (req, res) => {
             activeProcesses.delete(scriptName);
             lastScreencast.delete(scriptName);
             recentLogs.delete(scriptName);
-            io.emit('processStatus', { script: scriptName, status: 'stopped' });
+            const wasStoppedByUser = recentlyStoppedByUser.has(scriptName);
+            recentlyStoppedByUser.delete(scriptName);
+            io.emit('processStatus', {
+                script: scriptName,
+                status: 'stopped',
+                exitCode: code,
+                finishedNaturally: !wasStoppedByUser
+            });
         });
 
         io.emit('processStatus', {
@@ -1963,6 +1971,8 @@ app.post('/api/stop/:scriptName', (req, res) => {
     const { scriptName } = req.params;
 
     if (activeProcesses.has(scriptName)) {
+        recentlyStoppedByUser.add(scriptName);
+        setTimeout(() => recentlyStoppedByUser.delete(scriptName), 10000);
         const proc = activeProcesses.get(scriptName);
         try {
             proc.child.kill('SIGTERM');
@@ -1976,7 +1986,7 @@ app.post('/api/stop/:scriptName', (req, res) => {
         } catch (e) { }
         activeProcesses.delete(scriptName);
         io.emit('log', { script: scriptName, type: 'system', message: 'Process stopped by user' });
-        io.emit('processStatus', { script: scriptName, status: 'stopped' });
+        io.emit('processStatus', { script: scriptName, status: 'stopped', stoppedByUser: true, finishedNaturally: false });
         return res.json({ success: true, message: 'Script stopped' });
     }
 
