@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { User, Mail, Lock, Shield, CheckCircle, AlertTriangle, Calendar, LogOut, KeyRound, Save } from 'lucide-react';
+import { User, Mail, Lock, Shield, CheckCircle, AlertTriangle, Calendar, LogOut, KeyRound, Save, Eye, EyeOff } from 'lucide-react';
 import { BACKEND_URL } from '../config';
 
 function UserProfile({ onProfileUpdate, onLogout }) {
@@ -10,6 +10,8 @@ function UserProfile({ onProfileUpdate, onLogout }) {
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
@@ -199,15 +201,33 @@ function UserProfile({ onProfileUpdate, onLogout }) {
           <div className="form-row">
             <div className="input-group">
               <label>Update Password</label>
-              <div className="input-with-icon">
+              <div className="input-with-icon" style={{ position: 'relative' }}>
                 <Lock size={18} />
                 <input
-                  type="password"
+                  type={showPassword ? "text" : "password"}
                   className="input-field"
+                  style={{ paddingRight: '2.5rem' }}
                   placeholder="Enter new password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  style={{
+                    position: 'absolute',
+                    right: '0.75rem',
+                    background: 'transparent',
+                    border: 'none',
+                    cursor: 'pointer',
+                    color: showPassword ? 'var(--primary)' : 'var(--text-muted)',
+                    display: 'flex',
+                    alignItems: 'center'
+                  }}
+                  title={showPassword ? "Hide password" : "Show password"}
+                >
+                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
               </div>
               <span className="input-help-text">Leave blank if you do not wish to change it.</span>
             </div>
@@ -215,16 +235,34 @@ function UserProfile({ onProfileUpdate, onLogout }) {
             {password && (
               <div className="input-group animate-slide-up">
                 <label>Confirm Password</label>
-                <div className="input-with-icon">
+                <div className="input-with-icon" style={{ position: 'relative' }}>
                   <Lock size={18} />
                   <input
-                    type="password"
+                    type={showConfirmPassword ? "text" : "password"}
                     className="input-field"
+                    style={{ paddingRight: '2.5rem' }}
                     placeholder="Re-type new password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     required
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                    style={{
+                      position: 'absolute',
+                      right: '0.75rem',
+                      background: 'transparent',
+                      border: 'none',
+                      cursor: 'pointer',
+                      color: showConfirmPassword ? 'var(--primary)' : 'var(--text-muted)',
+                      display: 'flex',
+                      alignItems: 'center'
+                    }}
+                    title={showConfirmPassword ? "Hide password" : "Show password"}
+                  >
+                    {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
                 </div>
                 <span className="input-help-text">Must match the password entered above.</span>
               </div>

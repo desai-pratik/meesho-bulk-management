@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Routes, Route, NavLink, Navigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { Terminal, Users, PlayCircle } from 'lucide-react';
 import { BACKEND_URL } from './config';
+import { unlockAlertAudio, playBigWarningSound, stopBigWarningSound, playUploadSuccessSound, playUploadErrorSound } from './utils/alertSound';
 import Dashboard from './components/Dashboard';
 import AccountsManager from './components/AccountsManager';
 import LiveLogsTerminal from './components/LiveLogsTerminal';
@@ -15,7 +16,7 @@ import Notifications from './components/Notifications';
 import ScanPack from './components/ScanPack';
 import LoginRegister from './components/LoginRegister';
 import UserProfile from './components/UserProfile';
-import { FolderUp, KeyRound, Tags, Settings, Menu, X, UserCircle, Bell, Scan, LogOut } from 'lucide-react';
+import { FolderUp, KeyRound, Tags, Settings, Menu, X, UserCircle, Bell, Scan, LogOut, Volume2, VolumeX, Siren } from 'lucide-react';
 
 // Connect to backend server on port 3001
 const socket = io(BACKEND_URL);
@@ -31,7 +32,7 @@ window.fetch = async (url, options = {}) => {
     };
   }
   const response = await originalFetch(url, options);
-  
+
   if (response.status === 401 || response.status === 403) {
     try {
       const clone = response.clone();
@@ -58,7 +59,34 @@ function App() {
   const [scripts, setScripts] = useState([]);
   const [fileCount, setFileCount] = useState(0);
   const [accountCount, setAccountCount] = useState(0);
-  const [errorCount, setErrorCount] = useState(0);
+  const [notificationCount, setNotificationCount] = useState(0);
+  const [hasNotificationErrors, setHasNotificationErrors] = useState(false);
+  const [alarmEnabled, setAlarmEnabled] = useState(() => {
+    const saved = localStorage.getItem('meesho_finish_alarm_enabled');
+    return saved === null ? true : saved === 'true';
+  });
+  const [finishedBanner, setFinishedBanner] = useState(null);
+  const [isAlarmPlaying, setIsAlarmPlaying] = useState(false);
+  const alarmEnabledRef = useRef(alarmEnabled);
+  const scriptsRef = useRef(scripts);
+  const seenNotifIdsRef = useRef(new Set());
+  useEffect(() => {
+    scriptsRef.current = scripts;
+  }, [scripts]);
+  useEffect(() => {
+    alarmEnabledRef.current = alarmEnabled;
+    localStorage.setItem('meesho_finish_alarm_enabled', String(alarmEnabled));
+  }, [alarmEnabled]);
+
+  useEffect(() => {
+    const handleUnlock = () => unlockAlertAudio();
+    window.addEventListener('pointerdown', handleUnlock, { passive: true });
+    window.addEventListener('keydown', handleUnlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+    };
+  }, []);
 
   const handleLoginSuccess = (newToken, newUser) => {
     localStorage.setItem('token', newToken);
@@ -82,20 +110,49 @@ function App() {
     return () => window.removeEventListener('auth-error', handleAuthError);
   }, []);
 
-  const updateNotificationsCount = () => {
+  const lastNotifFetchRef = useRef(0);
+
+  const syncNotificationCountsFromLocal = () => {
     try {
       const saved = localStorage.getItem('meesho_notifications');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          setErrorCount(parsed.length);
+          setNotificationCount(parsed.length);
+          setHasNotificationErrors(parsed.some(n => n.type !== 'success'));
           return;
         }
       }
-      setErrorCount(0);
-    } catch (e) {
-      setErrorCount(0);
+    } catch (e) { }
+    setNotificationCount(0);
+    setHasNotificationErrors(false);
+  };
+
+  const fetchAndSyncNotifications = async (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastNotifFetchRef.current < 15000) {
+      return;
     }
+    lastNotifFetchRef.current = now;
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/notifications`);
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        const trimmed = data.slice(0, 250);
+        try {
+          localStorage.setItem('meesho_notifications', JSON.stringify(trimmed));
+        } catch (e) { }
+        setNotificationCount(data.length);
+        setHasNotificationErrors(data.some(n => n.type !== 'success'));
+        return;
+      }
+    } catch (e) { }
+
+    syncNotificationCountsFromLocal();
+  };
+
+  const updateNotificationsCount = () => {
+    fetchAndSyncNotifications(true);
   };
 
   useEffect(() => {
@@ -114,7 +171,20 @@ function App() {
       .catch(err => console.error("Error fetching files:", err));
 
     updateAccountCount();
-    updateNotificationsCount();
+    fetchAndSyncNotifications();
+
+    // Re-fetch notifications whenever tab becomes visible or window gains focus
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        fetchAndSyncNotifications();
+      }
+    };
+    const handleFocus = () => {
+      fetchAndSyncNotifications();
+    };
+
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     // Listen for logs
     socket.on('log', (data) => {
@@ -131,13 +201,16 @@ function App() {
           }));
 
         if (formattedLogs.length > 0) {
-          setLogs(prev => [...prev, ...formattedLogs].slice(-300)); // keep last 300 logs
+          setLogs(prev => [...prev, ...formattedLogs].slice(-150)); // keep last 150 logs to avoid memory growth
         }
       }
     });
 
     // Listen for status changes
     socket.on('processStatus', (data) => {
+      const matched = scriptsRef.current.find(s => s.filename === data.script);
+      const shouldAlarm = data.status === 'stopped' && data.finishedNaturally && (matched ? matched.isRunning : true);
+
       setScripts(prev => prev.map(s =>
         s.filename === data.script ? {
           ...s,
@@ -147,23 +220,84 @@ function App() {
           estimatedSeconds: data.estimatedSeconds || s.estimatedSeconds
         } : s
       ));
+
+      if (shouldAlarm) {
+        const label = matched?.name || data.script.replace(/^meesho_/, '').replace(/\.js$/, '').replace(/_/g, ' ');
+        setFinishedBanner({
+          script: label,
+          exitCode: data.exitCode,
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        });
+        if (alarmEnabledRef.current) {
+          setIsAlarmPlaying(true);
+          playBigWarningSound({
+            loop: true,
+            onStop: () => setIsAlarmPlaying(false)
+          });
+        }
+      }
     });
 
     // Listen for real-time notifications
     const handleSocketNotification = (notif) => {
       if (!notif || typeof notif !== 'object') return;
+      const isNewNotif = notif.id ? !seenNotifIdsRef.current.has(notif.id) : true;
+      if (notif.id) {
+        seenNotifIdsRef.current.add(notif.id);
+        if (seenNotifIdsRef.current.size > 500) {
+          const oldest = seenNotifIdsRef.current.values().next().value;
+          seenNotifIdsRef.current.delete(oldest);
+        }
+      }
+
+      if (isNewNotif && alarmEnabledRef.current) {
+        const msg = typeof notif.message === 'string' ? notif.message : '';
+        const botName = typeof notif.bot === 'string' ? notif.bot : '';
+        const isFileUploadEvent =
+          Boolean(notif.file) ||
+          botName.includes('catalog_upload') ||
+          /\b(upload|uploaded|file)\b/i.test(msg);
+
+        if (isFileUploadEvent) {
+          if (notif.type === 'success') {
+            playUploadSuccessSound();
+          } else {
+            playUploadErrorSound();
+          }
+        }
+      }
+
       try {
         const saved = localStorage.getItem('meesho_notifications');
         const parsed = saved ? JSON.parse(saved) : [];
-        const updated = [notif, ...parsed.filter(n => n.id !== notif.id)].slice(0, 500);
+        const updated = [notif, ...parsed.filter(n => n.id !== notif.id)].slice(0, 250);
         localStorage.setItem('meesho_notifications', JSON.stringify(updated));
-        setErrorCount(updated.length);
-        window.dispatchEvent(new Event('notifications-updated'));
+        setNotificationCount(updated.length);
+        setHasNotificationErrors(updated.some(n => n.type !== 'success'));
+      } catch (e) { }
+    };
+
+    const handleSocketCleared = () => {
+      setNotificationCount(0);
+      setHasNotificationErrors(false);
+      try {
+        localStorage.removeItem('meesho_notifications');
+      } catch (e) { }
+    };
+
+    const handleSocketDeleted = (data) => {
+      try {
+        const saved = localStorage.getItem('meesho_notifications');
+        const parsed = saved ? JSON.parse(saved) : [];
+        const updated = parsed.filter(n => n.id !== data?.id);
+        localStorage.setItem('meesho_notifications', JSON.stringify(updated));
+        setNotificationCount(updated.length);
+        setHasNotificationErrors(updated.some(n => n.type !== 'success'));
       } catch (e) { }
     };
 
     const handleNotificationsChanged = () => {
-      updateNotificationsCount();
+      syncNotificationCountsFromLocal();
     };
 
     const handleAccountsChanged = () => {
@@ -171,15 +305,24 @@ function App() {
     };
 
     socket.on('notification', handleSocketNotification);
+    socket.on('notifications-cleared', handleSocketCleared);
+    socket.on('notification-deleted', handleSocketDeleted);
+    socket.on('connect', fetchAndSyncNotifications);
+
     window.addEventListener('notifications-updated', handleNotificationsChanged);
     window.addEventListener('selected-accounts-updated', handleAccountsChanged);
     window.addEventListener('storage', handleNotificationsChanged);
     window.addEventListener('storage', handleAccountsChanged);
 
     return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       socket.off('log');
       socket.off('processStatus');
       socket.off('notification', handleSocketNotification);
+      socket.off('notifications-cleared', handleSocketCleared);
+      socket.off('notification-deleted', handleSocketDeleted);
+      socket.off('connect', fetchAndSyncNotifications);
       window.removeEventListener('notifications-updated', handleNotificationsChanged);
       window.removeEventListener('selected-accounts-updated', handleAccountsChanged);
       window.removeEventListener('storage', handleNotificationsChanged);
@@ -204,15 +347,15 @@ function App() {
               localStorage.setItem('selected_accounts', JSON.stringify(localSelection));
             }
           }
-        } catch (e) {}
+        } catch (e) { }
 
         const count = Array.isArray(data)
           ? data.filter(a => {
-              if (!localSelection) return true;
-              if (Array.isArray(localSelection)) return localSelection.includes(a.username);
-              if (typeof localSelection[a.username] === 'boolean') return localSelection[a.username];
-              return true;
-            }).length
+            if (!localSelection) return true;
+            if (Array.isArray(localSelection)) return localSelection.includes(a.username);
+            if (typeof localSelection[a.username] === 'boolean') return localSelection[a.username];
+            return true;
+          }).length
           : 0;
         setAccountCount(count);
       })
@@ -220,6 +363,7 @@ function App() {
   };
 
   const triggerScript = async (filename, action = 'start') => {
+    unlockAlertAudio();
     try {
       const isStop = action === 'stop';
       const endpoint = isStop ? `/api/stop/${filename}` : `/api/run/${filename}`;
@@ -241,7 +385,7 @@ function App() {
                   raw = JSON.stringify(selJson.selection);
                   localStorage.setItem('selected_accounts', raw);
                 }
-              } catch (e) {}
+              } catch (e) { }
             }
 
             if (raw) {
@@ -347,7 +491,20 @@ function App() {
             className={({ isActive }) => `btn ${isActive ? 'btn-primary' : 'glass-panel'}`}
             onClick={() => setIsSidebarOpen(false)}
           >
-            <Bell size={18} /> Notifications {errorCount > 0 && <span style={{ background: 'var(--danger)', padding: '2px 6px', borderRadius: '4px', fontSize: '0.8rem', position: 'absolute', top: '14px', right: '14px', color: 'white' }}>{errorCount}</span>}
+            <Bell size={18} /> Notifications {notificationCount > 0 && (
+              <span style={{
+                background: hasNotificationErrors ? 'var(--danger)' : 'var(--success)',
+                padding: '2px 6px',
+                borderRadius: '4px',
+                fontSize: '0.8rem',
+                position: 'absolute',
+                top: '14px',
+                right: '14px',
+                color: 'white'
+              }}>
+                {notificationCount}
+              </span>
+            )}
           </NavLink>
         </nav>
 
@@ -364,7 +521,80 @@ function App() {
             </button>
             <h2 className="mobile-only-title">Sync Hub</h2>
           </div>
-          <div className="header-right" style={{ display: 'flex', alignItems: 'center', gap: '1.5rem' }}>
+          <div className="header-right" style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+            {isAlarmPlaying ? (
+              <button
+                type="button"
+                onClick={() => {
+                  stopBigWarningSound();
+                  setIsAlarmPlaying(false);
+                }}
+                className="btn btn-danger"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '0.45rem 0.9rem',
+                  fontSize: '0.85rem',
+                  fontWeight: '700',
+                  boxShadow: '0 0 16px rgba(239, 68, 68, 0.7)'
+                }}
+                title="Stop looping police siren alarm"
+              >
+                <Siren size={16} /> STOP ALARM
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  unlockAlertAudio();
+                  setIsAlarmPlaying(true);
+                  playBigWarningSound({
+                    loop: true,
+                    onStop: () => setIsAlarmPlaying(false)
+                  });
+                }}
+                className="btn"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '0.4rem 0.75rem',
+                  fontSize: '0.8rem',
+                  background: 'rgba(245, 158, 11, 0.15)',
+                  color: '#fbbf24',
+                  border: '1px solid rgba(245, 158, 11, 0.35)'
+                }}
+                title="Test looping police siren alarm sound"
+              >
+                <Siren size={15} /> Test Alarm
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (alarmEnabled) {
+                  stopBigWarningSound();
+                  setIsAlarmPlaying(false);
+                }
+                setAlarmEnabled(prev => !prev);
+              }}
+              className="btn"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '0.4rem 0.75rem',
+                fontSize: '0.8rem',
+                background: alarmEnabled ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+                color: alarmEnabled ? '#34d399' : '#f87171',
+                border: `1px solid ${alarmEnabled ? 'rgba(16, 185, 129, 0.35)' : 'rgba(239, 68, 68, 0.35)'}`
+              }}
+              title={alarmEnabled ? 'Finish alarm sound is ON (click to mute)' : 'Finish alarm sound is MUTED (click to enable)'}
+            >
+              {alarmEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+              {alarmEnabled ? 'Sound ON' : 'Muted'}
+            </button>
             <NavLink to="/profile" style={{ textDecoration: 'none', color: 'inherit' }}>
               <div className="user-profile">
                 <UserCircle size={20} />
@@ -376,6 +606,40 @@ function App() {
             </button> */}
           </div>
         </header>
+
+        {finishedBanner && (
+          <div style={{
+            margin: '0 1.5rem 1rem 1.5rem',
+            padding: '1rem 1.35rem',
+            borderRadius: '10px',
+            background: 'linear-gradient(90deg, rgba(220, 38, 38, 0.28), rgba(37, 99, 235, 0.28))',
+            border: '2px solid rgba(239, 68, 68, 0.85)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '1rem',
+            boxShadow: '0 6px 24px rgba(239, 68, 68, 0.35)'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', color: '#fee2e2', fontWeight: '700', fontSize: '1rem' }}>
+              <Siren size={24} color="#f87171" />
+              <span>
+                🚨 BOT FINISHED: <strong style={{ color: '#fff', textTransform: 'capitalize' }}>{finishedBanner.script}</strong> completed at {finishedBanner.time}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                stopBigWarningSound();
+                setIsAlarmPlaying(false);
+                setFinishedBanner(null);
+              }}
+              className="btn btn-danger"
+              style={{ padding: '0.55rem 1.1rem', fontSize: '0.9rem', fontWeight: '700' }}
+            >
+              Stop Police Alarm & Dismiss
+            </button>
+          </div>
+        )}
 
         <main className="main-content">
           <Routes>
@@ -399,7 +663,7 @@ function App() {
             } />
 
             <Route path="/files" element={
-              <FileManager onUpdateFileCount={setFileCount} />
+              <FileManager onUpdateFileCount={setFileCount} soundEnabled={alarmEnabled} />
             } />
 
             <Route path="/return-otps" element={

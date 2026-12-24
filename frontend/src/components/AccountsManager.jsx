@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Plus, Trash2, Save, Search, CheckCircle2, ExternalLink } from 'lucide-react';
+import { useState, useEffect, useMemo } from 'react';
+import { Plus, Trash2, Save, Search, CheckCircle2, ArrowUpDown, ArrowUp, ArrowDown, Eye, EyeOff } from 'lucide-react';
 import { BACKEND_URL } from '../config';
 
 const LOCAL_STORAGE_KEY = 'selected_accounts';
@@ -23,6 +23,26 @@ function AccountsManager({ scripts, onTrigger }) {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [syncStatus, setSyncStatus] = useState('');
+  const [sortConfig, setSortConfig] = useState({ key: null, direction: 'asc' });
+  const [showPasswords, setShowPasswords] = useState({});
+  const [allPasswordsVisible, setAllPasswordsVisible] = useState(false);
+
+  const toggleShowPassword = (idx) => {
+    setShowPasswords(prev => ({
+      ...prev,
+      [idx]: !prev[idx]
+    }));
+  };
+
+  const toggleShowAllPasswords = () => {
+    const next = !allPasswordsVisible;
+    setAllPasswordsVisible(next);
+    const updated = {};
+    accounts.forEach((_, idx) => {
+      updated[idx] = next;
+    });
+    setShowPasswords(updated);
+  };
 
   const syncLocalSelectionToServer = (selectionMap) => {
     try {
@@ -30,8 +50,8 @@ function AccountsManager({ scripts, onTrigger }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ selection: selectionMap })
-      }).catch(() => {});
-    } catch (e) {}
+      }).catch(() => { });
+    } catch (e) { }
   };
 
   useEffect(() => {
@@ -78,7 +98,7 @@ function AccountsManager({ scripts, onTrigger }) {
           localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(initialMap));
           syncLocalSelectionToServer(initialMap);
           window.dispatchEvent(new Event('selected-accounts-updated'));
-        } catch (e) {}
+        } catch (e) { }
       })
       .catch(err => {
         console.error(err);
@@ -102,7 +122,7 @@ function AccountsManager({ scripts, onTrigger }) {
         localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(selectionMap));
         syncLocalSelectionToServer(selectionMap);
         window.dispatchEvent(new Event('selected-accounts-updated'));
-      } catch (e) {}
+      } catch (e) { }
       setSyncStatus('Selection saved in local storage');
       setTimeout(() => setSyncStatus(''), 2500);
     }
@@ -118,7 +138,7 @@ function AccountsManager({ scripts, onTrigger }) {
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(selectionMap));
       syncLocalSelectionToServer(selectionMap);
       window.dispatchEvent(new Event('selected-accounts-updated'));
-    } catch (e) {}
+    } catch (e) { }
     setSyncStatus('Selection saved in local storage');
     setTimeout(() => setSyncStatus(''), 2500);
   };
@@ -135,7 +155,7 @@ function AccountsManager({ scripts, onTrigger }) {
         localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(selectionMap));
         syncLocalSelectionToServer(selectionMap);
         window.dispatchEvent(new Event('selected-accounts-updated'));
-      } catch (e) {}
+      } catch (e) { }
     }
   };
 
@@ -155,7 +175,7 @@ function AccountsManager({ scripts, onTrigger }) {
           localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(selectionMap));
           syncLocalSelectionToServer(selectionMap);
           window.dispatchEvent(new Event('selected-accounts-updated'));
-        } catch (e) {}
+        } catch (e) { }
         alert("Accounts saved successfully!");
       }
     } catch (e) {
@@ -163,6 +183,61 @@ function AccountsManager({ scripts, onTrigger }) {
       alert("Failed to save accounts");
     }
   };
+
+  const handleSort = (key) => {
+    setSortConfig(prev => {
+      if (prev.key === key) {
+        if (prev.direction === 'asc') return { key, direction: 'desc' };
+        return { key: null, direction: 'asc' };
+      }
+      return { key, direction: 'asc' };
+    });
+  };
+
+  const renderSortIcon = (key) => {
+    if (sortConfig.key !== key) {
+      return <ArrowUpDown size={14} style={{ opacity: 0.35, flexShrink: 0 }} />;
+    }
+    if (sortConfig.direction === 'asc') {
+      return <ArrowUp size={14} style={{ color: 'var(--primary)', strokeWidth: 2.5, flexShrink: 0 }} />;
+    }
+    return <ArrowDown size={14} style={{ color: 'var(--primary)', strokeWidth: 2.5, flexShrink: 0 }} />;
+  };
+
+  const processedAccounts = useMemo(() => {
+    let result = accounts.map((acc, index) => ({ ...acc, originalIndex: index }));
+
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      result = result.filter(acc =>
+        (acc.username && acc.username.toLowerCase().includes(q)) ||
+        (acc.name && acc.name.toLowerCase().includes(q))
+      );
+    }
+
+    if (sortConfig.key) {
+      result.sort((a, b) => {
+        let aVal = a[sortConfig.key];
+        let bVal = b[sortConfig.key];
+
+        if (sortConfig.key === 'isActive') {
+          // 'asc' -> checked (true) first, 'desc' -> unchecked (false) first
+          const aBool = aVal !== false ? 1 : 0;
+          const bBool = bVal !== false ? 1 : 0;
+          return sortConfig.direction === 'asc' ? bBool - aBool : aBool - bBool;
+        }
+
+        aVal = (aVal || '').toString().toLowerCase();
+        bVal = (bVal || '').toString().toLowerCase();
+
+        if (aVal < bVal) return sortConfig.direction === 'asc' ? -1 : 1;
+        if (aVal > bVal) return sortConfig.direction === 'asc' ? 1 : -1;
+        return 0;
+      });
+    }
+
+    return result;
+  }, [accounts, searchQuery, sortConfig]);
 
   if (loading) return <div className="glass-panel">Loading accounts...</div>;
 
@@ -205,35 +280,95 @@ function AccountsManager({ scripts, onTrigger }) {
         <table className="accounts-table" style={{ marginTop: 0 }}>
           <thead style={{ position: 'sticky', top: 0, zIndex: 10, background: 'var(--bg-dark)', boxShadow: '0 2px 4px rgba(0,0,0,0.1)' }}>
             <tr>
-              <th style={{ width: '40px', textAlign: 'center' }}>
-                <input
-                  type="checkbox"
-                  style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: 'var(--primary)' }}
-                  checked={accounts.length > 0 && accounts.every(a => a.isActive !== false)}
-                  onChange={(e) => toggleAllAccounts(e.target.checked)}
-                  title="Toggle all accounts (saved in local storage)"
-                />
+              <th style={{ width: '65px', textAlign: 'center', userSelect: 'none' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', justifyContent: 'center' }}>
+                  <input
+                    type="checkbox"
+                    style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: 'var(--primary)' }}
+                    checked={accounts.length > 0 && accounts.every(a => a.isActive !== false)}
+                    onChange={(e) => toggleAllAccounts(e.target.checked)}
+                    title="Toggle all accounts (saved in local storage)"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleSort('isActive')}
+                    title={
+                      sortConfig.key === 'isActive'
+                        ? (sortConfig.direction === 'asc' ? 'Sorted: Selected first (click for Unselected first)' : 'Sorted: Unselected first (click to reset)')
+                        : 'Sort by selection (Selected first)'
+                    }
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      cursor: 'pointer',
+                      padding: '3px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      borderRadius: '4px',
+                      color: sortConfig.key === 'isActive' ? 'var(--primary)' : 'var(--text-muted)'
+                    }}
+                  >
+                    {renderSortIcon('isActive')}
+                  </button>
+                </div>
               </th>
-              <th>Email / Phone</th>
-              <th>Company Name (Optional)</th>
-              <th>Live Store Link</th>
-              <th>Password</th>
+              <th
+                onClick={() => handleSort('username')}
+                style={{ cursor: 'pointer', userSelect: 'none' }}
+                title="Click to sort by Email / Phone"
+              >
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                  <span>Email / Phone</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', color: sortConfig.key === 'username' ? 'var(--primary)' : 'var(--text-muted)' }}>
+                    {renderSortIcon('username')}
+                  </span>
+                </div>
+              </th>
+              <th
+                onClick={() => handleSort('name')}
+                style={{ cursor: 'pointer', userSelect: 'none' }}
+                title="Click to sort by Company Name"
+              >
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                  <span>Company Name (Optional)</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', color: sortConfig.key === 'name' ? 'var(--primary)' : 'var(--text-muted)' }}>
+                    {renderSortIcon('name')}
+                  </span>
+                </div>
+              </th>
+              <th style={{ userSelect: 'none' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                  <span onClick={() => handleSort('password')} style={{ cursor: 'pointer' }} title="Click to sort by Password">Password</span>
+                  <span onClick={() => handleSort('password')} style={{ display: 'inline-flex', alignItems: 'center', cursor: 'pointer', color: sortConfig.key === 'password' ? 'var(--primary)' : 'var(--text-muted)' }}>
+                    {renderSortIcon('password')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); toggleShowAllPasswords(); }}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      cursor: 'pointer',
+                      color: allPasswordsVisible ? 'var(--primary)' : 'var(--text-muted)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      padding: '2px',
+                      marginLeft: '4px',
+                      borderRadius: '4px'
+                    }}
+                    title={allPasswordsVisible ? "Hide all passwords" : "Show all passwords"}
+                  >
+                    {allPasswordsVisible ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+              </th>
               <th style={{ width: '50px', textAlign: 'right' }}>Actions</th>
             </tr>
           </thead>
           <tbody>
-            {accounts
-              .map((acc, index) => ({ ...acc, originalIndex: index }))
-              .filter(acc => {
-                if (!searchQuery) return true;
-                const q = searchQuery.toLowerCase();
-                return (acc.username && acc.username.toLowerCase().includes(q)) ||
-                  (acc.name && acc.name.toLowerCase().includes(q)) ||
-                  (acc.storeLink && acc.storeLink.toLowerCase().includes(q));
-              })
-              .map((acc) => {
+            {
+              processedAccounts.map((acc) => {
                 const idx = acc.originalIndex;
-                const resolvedStoreUrl = getResolvedStoreUrl(acc);
                 return (
                   <tr key={idx}>
                     <td style={{ textAlign: 'center' }}>
@@ -262,42 +397,40 @@ function AccountsManager({ scripts, onTrigger }) {
                         style={{ width: '100%' }}
                         value={acc.name || ''}
                         onChange={(e) => updateAccount(idx, 'name', e.target.value)}
-                        placeholder="e.g. Gopinathjewel"
+                        placeholder="e.g. SHREEJI NEW"
                       />
                     </td>
                     <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', width: '100%' }}>
                         <input
-                          type="text"
+                          type={showPasswords[idx] ? "text" : "password"}
                           className="input-field"
-                          style={{ width: '100%' }}
-                          value={acc.storeLink || ''}
-                          onChange={(e) => updateAccount(idx, 'storeLink', e.target.value)}
-                          placeholder={resolvedStoreUrl || 'https://www.meesho.com/Gopinathjewel'}
+                          style={{ width: '100%', paddingRight: '2.5rem' }}
+                          value={acc.password}
+                          onChange={(e) => updateAccount(idx, 'password', e.target.value)}
+                          placeholder="••••••••"
                         />
-                        {resolvedStoreUrl && (
-                          <a
-                            href={resolvedStoreUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="btn btn-primary"
-                            style={{ padding: '0.5rem', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
-                            title={`Open Live Store: ${resolvedStoreUrl}`}
-                          >
-                            <ExternalLink size={16} />
-                          </a>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => toggleShowPassword(idx)}
+                          style={{
+                            position: 'absolute',
+                            right: '0.6rem',
+                            background: 'transparent',
+                            border: 'none',
+                            cursor: 'pointer',
+                            color: showPasswords[idx] ? 'var(--primary)' : 'var(--text-muted)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            padding: '2px',
+                            borderRadius: '4px'
+                          }}
+                          title={showPasswords[idx] ? "Hide password" : "Show password"}
+                        >
+                          {showPasswords[idx] ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
                       </div>
-                    </td>
-                    <td>
-                      <input
-                        type="password"
-                        className="input-field"
-                        style={{ width: '100%' }}
-                        value={acc.password}
-                        onChange={(e) => updateAccount(idx, 'password', e.target.value)}
-                        placeholder="••••••••"
-                      />
                     </td>
                     <td style={{ textAlign: 'right' }}>
                       <button
@@ -311,11 +444,12 @@ function AccountsManager({ scripts, onTrigger }) {
                     </td>
                   </tr>
                 );
-              })}
-            {accounts.length === 0 && (
+              })
+            }
+            {processedAccounts.length === 0 && (
               <tr>
-                <td colSpan="6" style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '2rem' }}>
-                  No accounts found. Add one to get started.
+                <td colSpan="5" style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '2rem' }}>
+                  {accounts.length === 0 ? "No accounts found. Add one to get started." : "No accounts match your search."}
                 </td>
               </tr>
             )}

@@ -38,9 +38,30 @@ const io = new Server(server, {
 
 // Map of currently running processes
 const activeProcesses = new Map();
+const recentlyStoppedByUser = new Set();
+const lastScreencast = new Map();
+const recentLogs = new Map();
 
 io.on('connection', (socket) => {
-    // Client connected
+    // When client connects, immediately sync status, screencast, and logs if a bot is running
+    for (const [scriptName, proc] of activeProcesses.entries()) {
+        socket.emit('processStatus', {
+            script: scriptName,
+            status: 'running',
+            startTime: proc.startTime
+        });
+
+        if (lastScreencast.has(scriptName)) {
+            socket.emit('screencast', lastScreencast.get(scriptName));
+        }
+
+        if (recentLogs.has(scriptName)) {
+            const logs = recentLogs.get(scriptName);
+            for (const entry of logs) {
+                socket.emit('log', entry);
+            }
+        }
+    }
 });
 
 // Helpers for file paths
@@ -98,7 +119,16 @@ const storage = multer.diskStorage({
         cb(null, file.originalname); // Keep original filename
     }
 });
-const upload = multer({ storage: storage });
+const upload = multer({
+    storage: storage,
+    fileFilter: (req, file, cb) => {
+        if (file.originalname && file.originalname.toLowerCase().endsWith('.xlsx')) {
+            cb(null, true);
+        } else {
+            cb(new Error('Only .xlsx files are allowed!'), false);
+        }
+    }
+});
 
 // Multer Config for Single Catalog Images (.jpg, .png)
 const imageStorage = multer.diskStorage({
@@ -211,17 +241,11 @@ async function initializeDB() {
             }
         }
 
-        // 4. Notifications are stored strictly in client localStorage (not in JSON file, not in MongoDB)
+        // 4. Initialize notifications collection in MongoDB
         try {
-            const legacyErrorsFile = path.join(__dirname, 'errors.json');
-            if (fs.existsSync(legacyErrorsFile)) {
-                fs.unlinkSync(legacyErrorsFile);
-            }
-            const errorCols = await db.listCollections({ name: 'errors' }).toArray();
-            if (errorCols.length > 0) {
-                await db.collection('errors').drop();
-                console.log("Dropped legacy errors collection from MongoDB Atlas.");
-            }
+            await db.collection('notifications').createIndex({ id: 1 }, { unique: true });
+            await db.collection('notifications').createIndex({ timestamp: -1 });
+            console.log("MongoDB notifications index verified/created.");
         } catch (e) { }
 
         // 5. Migrate Return OTPs (One-time migration check)
@@ -328,11 +352,15 @@ async function sendOTPEmail(email, otp) {
 
 // JWT Token Authentication Middleware
 function authenticateToken(req, res, next) {
+    const url = req.originalUrl || req.url || '';
+    const p = req.path || '';
     if (
-        req.path.startsWith('/auth/') ||
-        req.path.startsWith('/api/auth/') ||
-        req.path === '/api/notifications/emit' ||
-        req.path.startsWith('/error_screenshots')
+        p.startsWith('/auth') ||
+        p.startsWith('/notifications') ||
+        p.startsWith('/error_screenshots') ||
+        url.startsWith('/api/auth') ||
+        url.startsWith('/api/notifications') ||
+        url.startsWith('/error_screenshots')
     ) {
         return next();
     }
@@ -1604,12 +1632,13 @@ app.get('/api/files', (req, res) => {
     }
 });
 
-app.post('/api/files', upload.array('files'), (req, res) => {
-    try {
+app.post('/api/files', (req, res) => {
+    upload.array('files')(req, res, (err) => {
+        if (err) {
+            return res.status(400).json({ success: false, error: err.message });
+        }
         res.json({ success: true, message: 'Files uploaded successfully', files: req.files });
-    } catch (e) {
-        res.status(500).json({ error: e.message });
-    }
+    });
 });
 
 app.delete('/api/files/:filename', (req, res) => {
@@ -1650,13 +1679,96 @@ app.get('/api/stats', async (req, res) => {
     }
 });
 
-// Notifications (Stored strictly in client localStorage, zero JSON file on disk, zero DB storage)
-app.post('/api/notifications/emit', (req, res) => {
+// Notifications (Stored persistently in MongoDB Atlas + Real-time Socket.io)
+async function saveNotification(notif) {
+    if (!notif || typeof notif !== 'object') return null;
+    try {
+        const db = await connectDB();
+        const id = notif.id || `notif_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+        const doc = {
+            id,
+            bot: notif.bot || 'Unknown Bot',
+            account: notif.account || 'Unknown Account',
+            sku: notif.sku || null,
+            file: notif.file || null,
+            message: notif.message || '',
+            screenshot: notif.screenshot || null,
+            type: notif.type === 'success' ? 'success' : 'error',
+            timestamp: notif.timestamp || new Date().toISOString(),
+            read: notif.read === true
+        };
+        await db.collection('notifications').updateOne(
+            { id: doc.id },
+            { $set: doc },
+            { upsert: true }
+        );
+        return doc;
+    } catch (err) {
+        console.error("Failed to save notification to MongoDB:", err.message);
+        return notif;
+    }
+}
+
+app.get('/api/notifications', async (req, res) => {
+    try {
+        const db = await connectDB();
+        const notifications = await db.collection('notifications')
+            .find({})
+            .sort({ timestamp: -1, _id: -1 })
+            .limit(1000)
+            .toArray();
+        res.json(notifications.map(({ _id, ...rest }) => rest));
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.post('/api/notifications/emit', async (req, res) => {
     try {
         const notif = req.body;
         if (notif && typeof notif === 'object') {
-            io.emit('notification', notif);
+            const saved = await saveNotification(notif);
+            io.emit('notification', saved || notif);
         }
+        res.json({ success: true });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.post('/api/notifications/mark-read', async (req, res) => {
+    try {
+        const db = await connectDB();
+        const { ids } = req.body || {};
+        if (Array.isArray(ids) && ids.length > 0) {
+            await db.collection('notifications').updateMany({ id: { $in: ids } }, { $set: { read: true } });
+        } else {
+            await db.collection('notifications').updateMany({}, { $set: { read: true } });
+        }
+        io.emit('notifications-marked-read');
+        res.json({ success: true });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.delete('/api/notifications', async (req, res) => {
+    try {
+        const db = await connectDB();
+        await db.collection('notifications').deleteMany({});
+        io.emit('notifications-cleared');
+        res.json({ success: true, message: 'All notifications cleared' });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.delete('/api/notifications/:id', async (req, res) => {
+    try {
+        const db = await connectDB();
+        const { id } = req.params;
+        await db.collection('notifications').deleteOne({ id });
+        io.emit('notification-deleted', { id });
         res.json({ success: true });
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -1778,36 +1890,71 @@ app.post('/api/run/:scriptName', async (req, res) => {
         });
         activeProcesses.set(scriptName, { child, startTime });
 
-        child.on('message', (message) => {
+        let lastScreencastBroadcast = 0;
+        child.on('message', async (message) => {
             if (message && message.type === 'screencast') {
-                io.emit('screencast', {
+                const now = Date.now();
+                const framePayload = {
                     script: scriptName,
                     image: message.image,
                     url: message.url
-                });
+                };
+                lastScreencast.set(scriptName, framePayload);
+
+                // Live real-time socket broadcasts (at most 50ms debounce)
+                if (now - lastScreencastBroadcast >= 50) {
+                    lastScreencastBroadcast = now;
+                    io.emit('screencast', framePayload);
+                }
             }
             if (message && message.type === 'notification') {
-                io.emit('notification', message.data);
+                try {
+                    const saved = await saveNotification(message.data);
+                    io.emit('notification', saved || message.data);
+                } catch (e) {
+                    io.emit('notification', message.data);
+                }
             }
         });
 
         child.stdout.on('data', (data) => {
             const msg = data.toString();
             console.log(`[${scriptName}] ${msg.trim()}`);
-            io.emit('log', { script: scriptName, type: 'info', message: msg });
+            const logEntry = { script: scriptName, type: 'info', message: msg };
+            io.emit('log', logEntry);
+
+            if (!recentLogs.has(scriptName)) recentLogs.set(scriptName, []);
+            const logs = recentLogs.get(scriptName);
+            logs.push(logEntry);
+            if (logs.length > 80) logs.shift();
         });
 
         child.stderr.on('data', (data) => {
             const msg = data.toString();
             console.error(`[${scriptName} ERROR] ${msg.trim()}`);
-            io.emit('log', { script: scriptName, type: 'error', message: msg });
+            const logEntry = { script: scriptName, type: 'error', message: msg };
+            io.emit('log', logEntry);
+
+            if (!recentLogs.has(scriptName)) recentLogs.set(scriptName, []);
+            const logs = recentLogs.get(scriptName);
+            logs.push(logEntry);
+            if (logs.length > 80) logs.shift();
         });
 
         child.on('close', (code) => {
             console.log(`[${scriptName}] Exited with code ${code}`);
             io.emit('log', { script: scriptName, type: 'system', message: `Process exited with code ${code}` });
             activeProcesses.delete(scriptName);
-            io.emit('processStatus', { script: scriptName, status: 'stopped' });
+            lastScreencast.delete(scriptName);
+            recentLogs.delete(scriptName);
+            const wasStoppedByUser = recentlyStoppedByUser.has(scriptName);
+            recentlyStoppedByUser.delete(scriptName);
+            io.emit('processStatus', {
+                script: scriptName,
+                status: 'stopped',
+                exitCode: code,
+                finishedNaturally: !wasStoppedByUser
+            });
         });
 
         io.emit('processStatus', {
@@ -1825,6 +1972,8 @@ app.post('/api/stop/:scriptName', (req, res) => {
     const { scriptName } = req.params;
 
     if (activeProcesses.has(scriptName)) {
+        recentlyStoppedByUser.add(scriptName);
+        setTimeout(() => recentlyStoppedByUser.delete(scriptName), 10000);
         const proc = activeProcesses.get(scriptName);
         try {
             proc.child.kill('SIGTERM');
@@ -1838,7 +1987,7 @@ app.post('/api/stop/:scriptName', (req, res) => {
         } catch (e) { }
         activeProcesses.delete(scriptName);
         io.emit('log', { script: scriptName, type: 'system', message: 'Process stopped by user' });
-        io.emit('processStatus', { script: scriptName, status: 'stopped' });
+        io.emit('processStatus', { script: scriptName, status: 'stopped', stoppedByUser: true, finishedNaturally: false });
         return res.json({ success: true, message: 'Script stopped' });
     }
 

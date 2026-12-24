@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { Search } from 'lucide-react';
 import BotCard from './BotCard';
@@ -8,6 +8,7 @@ function Dashboard({ scripts, onTrigger }) {
   const [stats, setStats] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
+  const lastStatsJsonRef = useRef('');
 
   // Find the actual running state of the fetch stats script from the backend
   const fetchStatsScript = scripts?.find(s => s.filename === 'meesho_pending_orders_sync.js');
@@ -22,11 +23,16 @@ function Dashboard({ scripts, onTrigger }) {
   };
 
   const fetchStats = () => {
+    if (document.visibilityState === 'hidden') return;
     fetch(`${BACKEND_URL}/api/stats`)
       .then(res => res.json())
       .then(data => {
         if (Array.isArray(data)) {
-          setStats(data);
+          const serialized = JSON.stringify(data);
+          if (serialized !== lastStatsJsonRef.current) {
+            lastStatsJsonRef.current = serialized;
+            setStats(data);
+          }
         } else {
           console.error("API returned non-array stats:", data);
         }
