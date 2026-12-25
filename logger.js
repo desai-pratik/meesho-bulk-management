@@ -1,5 +1,6 @@
 const path = require('path');
 const fs = require('fs');
+const { saveLocalNotification } = require('./notifications_helper');
 
 function emitNotification(logEntry) {
     // 1. Send via IPC if running as a child process of server.js
@@ -10,7 +11,15 @@ function emitNotification(logEntry) {
         } catch (e) { }
     }
 
-    // 2. If running standalone / terminal, emit via HTTP to server.js
+    // 2. If running standalone / terminal, emit via HTTP to local server.js
+    //    and fall back to saving directly to local notifications.json if unreachable
+    let savedLocally = false;
+    const fallbackSave = () => {
+        if (savedLocally) return;
+        savedLocally = true;
+        saveLocalNotification(logEntry);
+    };
+
     try {
         const http = require('http');
         const data = JSON.stringify(logEntry);
@@ -24,11 +33,24 @@ function emitNotification(logEntry) {
                 'Content-Length': Buffer.byteLength(data)
             },
             timeout: 2000
+        }, (res) => {
+            if (res.statusCode < 200 || res.statusCode >= 300) {
+                fallbackSave();
+            }
+            res.resume();
         });
-        req.on('error', () => { });
+        req.on('timeout', () => {
+            fallbackSave();
+            req.destroy();
+        });
+        req.on('error', () => {
+            fallbackSave();
+        });
         req.write(data);
         req.end();
-    } catch (e) { }
+    } catch (e) {
+        fallbackSave();
+    }
 }
 
 async function logBotError(botName, username, errorMessage, page, sku = null, file = null) {

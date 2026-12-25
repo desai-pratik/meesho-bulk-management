@@ -241,12 +241,7 @@ async function initializeDB() {
             }
         }
 
-        // 4. Initialize notifications collection in MongoDB
-        try {
-            await db.collection('notifications').createIndex({ id: 1 }, { unique: true });
-            await db.collection('notifications').createIndex({ timestamp: -1 });
-            console.log("MongoDB notifications index verified/created.");
-        } catch (e) { }
+        // 4. Notifications are stored locally on disk (notifications.json), not in MongoDB.
 
         // 5. Migrate Return OTPs (One-time migration check)
         const otpsColl = db.collection('return_otps');
@@ -1679,55 +1674,38 @@ app.get('/api/stats', async (req, res) => {
     }
 });
 
-// Notifications (Stored persistently in MongoDB Atlas + Real-time Socket.io)
-async function saveNotification(notif) {
+// Notifications (Stored locally on disk in notifications.json, not in MongoDB + Real-time Socket.io)
+const {
+    getLocalNotifications,
+    saveLocalNotification,
+    markLocalNotificationsRead,
+    clearLocalNotifications,
+    deleteLocalNotification
+} = require('./notifications_helper');
+
+function saveNotification(notif) {
     if (!notif || typeof notif !== 'object') return null;
     try {
-        const db = await connectDB();
-        const id = notif.id || `notif_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
-        const doc = {
-            id,
-            bot: notif.bot || 'Unknown Bot',
-            account: notif.account || 'Unknown Account',
-            sku: notif.sku || null,
-            file: notif.file || null,
-            message: notif.message || '',
-            screenshot: notif.screenshot || null,
-            type: notif.type === 'success' ? 'success' : 'error',
-            timestamp: notif.timestamp || new Date().toISOString(),
-            read: notif.read === true
-        };
-        await db.collection('notifications').updateOne(
-            { id: doc.id },
-            { $set: doc },
-            { upsert: true }
-        );
-        return doc;
+        return saveLocalNotification(notif);
     } catch (err) {
-        console.error("Failed to save notification to MongoDB:", err.message);
+        console.error("Failed to save notification locally:", err.message);
         return notif;
     }
 }
 
-app.get('/api/notifications', async (req, res) => {
+app.get('/api/notifications', (req, res) => {
     try {
-        const db = await connectDB();
-        const notifications = await db.collection('notifications')
-            .find({})
-            .sort({ timestamp: -1, _id: -1 })
-            .limit(1000)
-            .toArray();
-        res.json(notifications.map(({ _id, ...rest }) => rest));
+        res.json(getLocalNotifications());
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
 });
 
-app.post('/api/notifications/emit', async (req, res) => {
+app.post('/api/notifications/emit', (req, res) => {
     try {
         const notif = req.body;
         if (notif && typeof notif === 'object') {
-            const saved = await saveNotification(notif);
+            const saved = saveNotification(notif);
             io.emit('notification', saved || notif);
         }
         res.json({ success: true });
@@ -1736,15 +1714,10 @@ app.post('/api/notifications/emit', async (req, res) => {
     }
 });
 
-app.post('/api/notifications/mark-read', async (req, res) => {
+app.post('/api/notifications/mark-read', (req, res) => {
     try {
-        const db = await connectDB();
         const { ids } = req.body || {};
-        if (Array.isArray(ids) && ids.length > 0) {
-            await db.collection('notifications').updateMany({ id: { $in: ids } }, { $set: { read: true } });
-        } else {
-            await db.collection('notifications').updateMany({}, { $set: { read: true } });
-        }
+        markLocalNotificationsRead(ids);
         io.emit('notifications-marked-read');
         res.json({ success: true });
     } catch (e) {
@@ -1752,10 +1725,9 @@ app.post('/api/notifications/mark-read', async (req, res) => {
     }
 });
 
-app.delete('/api/notifications', async (req, res) => {
+app.delete('/api/notifications', (req, res) => {
     try {
-        const db = await connectDB();
-        await db.collection('notifications').deleteMany({});
+        clearLocalNotifications();
         io.emit('notifications-cleared');
         res.json({ success: true, message: 'All notifications cleared' });
     } catch (e) {
@@ -1763,11 +1735,10 @@ app.delete('/api/notifications', async (req, res) => {
     }
 });
 
-app.delete('/api/notifications/:id', async (req, res) => {
+app.delete('/api/notifications/:id', (req, res) => {
     try {
-        const db = await connectDB();
         const { id } = req.params;
-        await db.collection('notifications').deleteOne({ id });
+        deleteLocalNotification(id);
         io.emit('notification-deleted', { id });
         res.json({ success: true });
     } catch (e) {

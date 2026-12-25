@@ -200,7 +200,7 @@ function Notifications({ socket }) {
             )}
           </h2>
           <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '4px' }}>
-            Persistently saved in Database & Synced Live
+            Saved locally on this PC (not synced to live database)
           </div>
         </div>
 
